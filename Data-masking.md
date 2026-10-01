@@ -61,14 +61,28 @@ catches the aliased secret anyway.
 Defaults are idempotent — adding them twice creates nothing new.
 
 > [!IMPORTANT]
-> **Default rules are never installed automatically.** A team created under
-> **Teams & Users** starts with no masking rules (only the demo seed comes with
-> them), and an existing team does not pick up newly added defaults on upgrade:
-> open **Masking** for each team and run **Add default rules** once. It is safe
+> **New teams start with the default rules; existing teams do not get them
+> automatically.** Any team created from v0.2.1 on — under **Teams & Users**,
+> by the demo seed, or any other path — has the default rules installed the
+> moment it is created. Teams that existed before the upgrade are **not**
+> backfilled, and no team picks up newly added defaults on upgrade: open
+> **Masking** for each such team and run **Add default rules** once. It is safe
 > to run on a team that already has rules — only missing defaults are added,
 > nothing existing is changed or removed. That also means an older, broader card
 > pattern a team installed earlier stays in its rule list; disable it if you no
 > longer want it.
+>
+> A team with no **enabled** masking rule shows a warning banner on **Query
+> Studio** and **Masking**. With no rules at all it reads *"This team has no
+> masking rules — query results are returned unmasked."* and, on the Masking
+> page, links straight to **Add default rules**. When rules exist but every one
+> is disabled it reads *"This team has no enabled masking rules — query results
+> are returned unmasked."* and asks you to enable them. On Query Studio the
+> banner tells the user to ask a DBA. The check is team-wide: a team whose only
+> enabled rule is bound to one connection shows no banner, yet queries on its
+> other connections come back unmasked — keep at least one team-wide rule
+> enabled. The defaults are installed all-or-nothing, so a
+> failure while creating a team never leaves it with a partial rule set.
 
 ## Testing rules
 
