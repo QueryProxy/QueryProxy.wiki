@@ -25,15 +25,28 @@ set; this page explains the ones you'll actually change.
 | `QUERYPROXY_SQLITE_ALLOWED_DIR` | — | Restrict SQLite connection files to this directory |
 | `QUERYPROXY_EXTRA_UNTRUSTED_LANGUAGES` | — | Extra procedural languages the guard refuses in `CREATE EXTENSION` / `DO` (comma-separated); extends the built-in list |
 | `QUERYPROXY_EXTRA_DANGEROUS_VARIABLES` | — | Extra server variables refused in `SET GLOBAL` / `SET PERSIST` (comma-separated); extends the built-in list |
+| `QUERYPROXY_EXTRA_BLOCKED_FUNCTIONS` | — | Extra functions the guard refuses outright (comma-separated); extends the built-in list |
+| `QUERYPROXY_EXTRA_STATE_CHANGING_FUNCTIONS` | — | Extra functions that make a statement a write (comma-separated); extends the built-in list |
+| `QUERYPROXY_EXTRA_RESOURCE_CONSUMING_FUNCTIONS` | — | Extra functions that make a statement a write because they hold resources, such as sleeps (comma-separated); extends the built-in list |
+| `QUERYPROXY_EXTRA_BLOCKED_PROCEDURES` | — | Extra SQL Server procedures the guard refuses (comma-separated); extends the built-in list |
+| `QUERYPROXY_EXTRA_SQLITE_PRAGMAS` | — | Extra SQLite pragmas allowed in their bare, read form (comma-separated); extends the built-in list |
 | `TRUSTED_PROXIES` | — | Reverse proxy IPs/CIDRs allowed to set `X-Forwarded-*` (comma-separated); empty trusts no proxy |
 | `TRUSTED_HOSTS` | — | Extra hostnames this installation answers to, beyond `APP_URL`'s host (comma-separated) |
-| `DB_QUEUE_RETRY_AFTER` | `330` | Seconds before a reserved queue job is retried; `.env.example` (and so the Docker image) sets `330`, Laravel's own fallback is `90` |
+| `DB_QUEUE_RETRY_AFTER` | `QUERYPROXY_EXECUTION_TIMEOUT` + 30 (`330`) | Seconds before a reserved queue job is retried. Derived from the execution timeout when unset; an explicit value wins. `BEANSTALKD_QUEUE_RETRY_AFTER` and `REDIS_QUEUE_RETRY_AFTER` work the same way |
 
 > [!NOTE]
-> Keep the worker's `--timeout` a bit above `QUERYPROXY_EXECUTION_TIMEOUT`
-> (the image's worker uses `310` vs `300`) so the job timeout fires first, and
-> keep `DB_QUEUE_RETRY_AFTER` (default `330`) above that timeout so a slow query
-> is never re-reserved and executed twice.
+> `retry_after` is derived: unless you set `DB_QUEUE_RETRY_AFTER` (or the
+> Beanstalkd / Redis equivalent) yourself, it is `QUERYPROXY_EXECUTION_TIMEOUT`
+> + 30 seconds (`330` for the default `300`). The Docker entrypoint derives the
+> worker `--timeout` (execution timeout + 10) and `stopwaitsecs` (execution
+> timeout + 20) from the same setting. If you set `retry_after` explicitly, keep
+> it above the execution timeout, because the query job is stopped at that
+> point; the default +30 leaves a margin. A value at or below it lets a slow
+> query be re-reserved while it is still running and then marked failed, even
+> though its write may commit, and logs a warning when a `queue:work` worker
+> starts. A fixed `*_QUEUE_RETRY_AFTER=330` left
+> over from the 0.2.0 `.env.example` stops the derivation, so remove it unless
+> you set it on purpose.
 
 A TOTP code accepted for `QUERYPROXY_REQUIRE_2FA` is **burned**, so it cannot be
 replayed for the rest of its window. One practical consequence: signing in on a
@@ -127,15 +140,24 @@ Redis:
 ```dotenv
 QUEUE_CONNECTION=redis
 REDIS_HOST=redis
-REDIS_QUEUE_RETRY_AFTER=330
 ```
 
-Don't skip `REDIS_QUEUE_RETRY_AFTER`: Laravel's fallback is `90` seconds, below
-the worker's `310`-second timeout, so a long-running query could be re-reserved
-and executed twice.
+`REDIS_QUEUE_RETRY_AFTER` is optional: when unset it is derived from
+`QUERYPROXY_EXECUTION_TIMEOUT` + 30 seconds (see the note under the settings
+table). Only set it to override that value, and keep it above the execution
+timeout.
 
-The worker command stays the same:
-`php artisan queue:work --queue=queries,default --tries=1 --timeout=310`.
+The worker command stays the same. Keep its `--timeout` a little above the
+execution timeout (execution timeout + 10 seconds; `QUERYPROXY_EXECUTION_TIMEOUT`
+is `300` by default, hence `310`):
+
+```bash
+php artisan queue:work --queue=queries,default --tries=1 --timeout=310
+```
+
+In a manual setup this number is not derived for you: if you change
+`QUERYPROXY_EXECUTION_TIMEOUT`, change `--timeout` to match (the Docker
+entrypoint derives it itself).
 
 ## Result storage on S3
 

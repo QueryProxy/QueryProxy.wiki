@@ -24,10 +24,13 @@ by accident.
 - Offsets are preserved: `LIMIT 10, 20000` becomes `LIMIT 10, 10000`,
   `LIMIT 99999 OFFSET 4` becomes `LIMIT 10000 OFFSET 4`.
 - `FETCH FIRST n ROWS ONLY` and T-SQL `TOP n` are clamped the same way.
-- SQL Server targets get no injected `LIMIT` (it is not valid T-SQL). A `TOP n`
-  is clamped to the hard cap, and a SELECT without one is bounded by the
-  worker's row ceiling — the hard cap (`10000`), not the default — with the
-  result marked as truncated.
+- SQL Server targets get no injected `LIMIT` (it is not valid T-SQL); the guard
+  works on `TOP` instead. An existing `TOP n` / `TOP (n)` is clamped to the hard
+  cap (`10000`), and a top-level SELECT without one gets `TOP (1000)` (the
+  default) after any `DISTINCT` / `ALL`. `TOP … PERCENT`, `TOP (@v)`,
+  expressions and decimals are **rejected**. For `WITH`, `OFFSET`, `UNION`,
+  `EXCEPT` and `INTERSECT` no `TOP` is added; the worker's row ceiling (the hard
+  cap) bounds those, with the result marked as truncated.
 - A `LIMIT` the guard cannot understand as a plain row count (arithmetic like
   `LIMIT 100*100000`, expressions, placeholders) is **rejected**, not left
   unclamped — a limit that can't be verified can't be enforced.
@@ -69,7 +72,7 @@ no everyday equivalent through a query portal. They are refused outright,
 whatever the role:
 
 - `DROP DATABASE` / `DROP SCHEMA`
-- `GRANT`, `REVOKE`
+- `GRANT`, `REVOKE`, `DENY`
 - `CREATE USER` / `ALTER USER` / `DROP USER` (and `ROLE` / `LOGIN` variants)
 - `CREATE FUNCTION … SONAME` — loadable UDFs (and the `CREATE AGGREGATE FUNCTION`
   form)
@@ -122,9 +125,10 @@ file path, load code into the server process or switch a protection off:
 `plugin_load_add`, `secure_file_priv`, `local_infile`. Names are matched
 exactly (case-insensitively, no wildcards), so `max_connections`, `wait_timeout`, `sql_mode` and `time_zone` pass.
 
-Both lists can be **extended** for your installation with
+These two lists can be **extended** for your installation with
 `QUERYPROXY_EXTRA_UNTRUSTED_LANGUAGES` and
-`QUERYPROXY_EXTRA_DANGEROUS_VARIABLES` — see
+`QUERYPROXY_EXTRA_DANGEROUS_VARIABLES`. The function, procedure and SQLite
+pragma lists have their own `QUERYPROXY_EXTRA_*` settings. See
 [Configuration](Configuration). They can only add: the built-in entries
 are the floor, and configuration cannot shorten them.
 
@@ -151,6 +155,132 @@ trusted `plpgsql` is still arbitrary server-side code. What the rule buys is the
 removal of the direct superuser-code-execution paths and of the plainly written
 forbidden statement; it is the last net under an approval that should not have
 been given, not a bound on what an approved block may do.
+
+## Coverage
+
+What the guard does with each construct, per dialect. **Blocked** means the
+request is rejected. **Classified as write** means it is not rejected but runs
+as an approval-gated write (a `DELETE` / `UPDATE` still needs its `WHERE`).
+**Read** is a plain read. **Not covered** means the guard does nothing about it
+today. Behaviour is verified against the guard's unit tests; it has not been
+run against live PostgreSQL, MySQL or SQL Server servers.
+
+### PostgreSQL
+
+| Construct | Status |
+|---|---|
+| `EXPLAIN ANALYZE DELETE FROM t` / `UPDATE` without `WHERE` | blocked |
+| `EXPLAIN (ANALYZE, BUFFERS) UPDATE t SET a=1 WHERE id=1` (also `ANALYSE`, `ANALYZE true/on/1`) | classified as write |
+| `EXPLAIN ANALYZE SELECT 1` | read |
+| `EXPLAIN DELETE FROM t WHERE id=1`, `EXPLAIN (ANALYZE false) DELETE FROM t` | read |
+| `EXPLAIN ANALYZE DROP DATABASE prod` | blocked |
+| `EXPLAIN (ANALYZE` (unclosed), `ANALYZE maybe`, empty option, quoted or unknown option | blocked |
+| `EXPLAIN ANALYZE` nested past 3 levels | blocked |
+| `SELECT * INTO t2 FROM t` (also `SELECT*INTO`, in parentheses, inside a CTE) | classified as write (DDL), no `LIMIT` added |
+| `SELECT * INTO TEMP t2 FROM t` | classified as write (DDL) |
+| `nextval`, `setval`, `pg_advisory_lock*`, `pg_advisory_xact_lock*`, `pg_try_advisory_*`, `pg_advisory_unlock*` | classified as write |
+| `pg_sleep`, `pg_sleep_for`, `pg_sleep_until` | classified as write |
+| `pg_terminate_backend`, `pg_cancel_backend`, `pg_reload_conf`, `pg_rotate_logfile`, `pg_promote`, `pg_switch_wal` | blocked |
+| `dblink*` (prefix: a user function that starts with `dblink` is blocked too) | blocked |
+| `pg_read_file`, `pg_read_binary_file`, `pg_ls_dir`, `lo_import`, `lo_export` (quoted and `U&` spellings included) | blocked |
+| `set_config('literal', …)` | classified as write |
+| `set_config(<not a literal>, …)` | blocked |
+| `set_config('session_preload_libraries', …)` and other PostgreSQL settings | classified as write; the dangerous-variable list covers MySQL variables only (**not covered**) |
+| `PREPARE n AS <statement>` | classified as write; the statement is judged by its own rules |
+| `WITH x AS (DELETE FROM t) SELECT …` (no `WHERE`) | blocked |
+| `WITH x AS (UPDATE t SET a=1 WHERE id=1 RETURNING …) SELECT …` | classified as write |
+| `WITH … DELETE FROM t` (statement after the `WITH`) | `WHERE` rule applies |
+| `WITH` nested more than 3 levels, or unreadable | blocked |
+| `INSERT` / `MERGE` body inside a CTE | classified as write; the body gets no separate `WHERE` check (**not covered**) |
+| `DO` block / `plpgsql` `EXECUTE format(…)`, function and procedure bodies | only plainly written text is scanned (**not covered** beyond that) |
+| `#` (bitwise XOR) read as a comment by the lexer | **not covered** |
+| `SELECT … FOR UPDATE` | read (locks rows) |
+| `DENY` | blocked (`;`-separated or standalone forms) |
+| Read-only transaction on the database side | **not covered** (planned for v0.3.0) |
+| Statement timeout on the database side | **not covered** (planned for v0.3.0) |
+| TLS: the connection uses `sslmode=prefer` | **not covered** (setting planned for v0.3.0) |
+
+### MySQL / MariaDB
+
+| Construct | Status |
+|---|---|
+| `EXPLAIN ANALYZE UPDATE t SET a=1 WHERE id=1` | classified as write |
+| `EXPLAIN ANALYZE DELETE FROM t` (no `WHERE`) | blocked |
+| `EXPLAIN` without `ANALYZE` | read |
+| MariaDB `ANALYZE <DML>` | classified as write; the `WHERE` rule is **not covered** |
+| `SELECT … INTO @var` | read |
+| `SELECT … INTO OUTFILE` / `INTO DUMPFILE` | blocked |
+| `get_lock`, `release_lock` | classified as write |
+| `sleep`, `benchmark` | classified as write |
+| `load_file` | blocked |
+| `PREPARE s FROM '<DML without WHERE>'` | blocked |
+| `PREPARE s FROM '<DML with WHERE>'` | classified as write |
+| `PREPARE s FROM @q` (variable) | blocked |
+| `WITH x AS (DELETE …)` without `WHERE` | blocked |
+| `WITH … DELETE FROM t` without `WHERE` | blocked |
+| `SELECT 1 DENY …` | read (`DENY` is not a MySQL statement; the `;`-separated and standalone forms are blocked) |
+| Read-only transaction on the database side | **not covered** (planned for v0.3.0) |
+| Statement timeout on the database side | **not covered** (planned for v0.3.0) |
+
+### SQL Server
+
+| Construct | Status |
+|---|---|
+| `xp_*`, `sp_configure`, `sp_oa*`, `sp_addlinkedserver`, `sp_addlinkedsrvlogin`, `sp_serveroption`, `sp_addextendedproc`, `sp_execute_external_script` (called as a statement or after `EXEC`) | blocked |
+| `OPENROWSET`, `OPENDATASOURCE`, `OPENQUERY` | blocked |
+| `BULK INSERT` | blocked |
+| `sp_prepare`, `sp_prepexec`, `sp_prepexecrpc`, `sp_execute`, `sp_cursoropen`, `sp_cursorprepare`, `sp_cursorprepexec`, `sp_msforeachtable`, `sp_msforeachdb`, `sp_msforeach_worker`, `sp_sqlexec`, `sp_send_dbmail`, `sp_add_jobstep`, `sp_update_jobstep` | blocked whatever the arguments |
+| `EXEC('DELETE FROM t')` / `EXEC(N'…')` without `WHERE` | blocked |
+| `EXEC('DELETE FROM t WHERE id = 1')` | classified as write |
+| `EXEC(@sql)`, `EXEC('a' + 'b')`, `EXEC(…) AT srv`, `EXEC … AS USER` | blocked |
+| `sp_executesql N'…'` (with or without `EXEC`, or `@stmt =`) | the SQL text is judged by the usual rules; a variable is blocked |
+| `EXEC('')` | harmless, passes |
+| `EXEC('EXEC xp_cmdshell ''dir''')` (nested literal) | blocked |
+| `SELECT 'xp_cmdshell'` (the name inside a string literal) | read |
+| `EXEC dbo.my_proc 1` | classified as write |
+| `EXEC "quoted_name"`, `WHERE exec = 1` | blocked (the guard errs on the strict side) |
+| `BEGIN` / `COMMIT` / `ROLLBACK` inside dynamic SQL | blocked |
+| Dynamic SQL nested more than 3 levels | blocked |
+| `SELECT … INTO t2 FROM t` | classified as write (DDL), no `TOP` added |
+| `SELECT * FROM t` | read; gets `TOP (1000)` |
+| `SELECT TOP 99999 …` / `TOP (99999)` | read, clamped to `TOP 10000` |
+| `SELECT TOP 10 PERCENT …`, `TOP (@v)`, `TOP (5 + 5)`, `TOP (1.5)` | blocked |
+| `SELECT * FROM #t WHERE id = 1` (temp tables) | read |
+| `SELECT 1 DELETE FROM t` (batch without `;`) | blocked |
+| `SELECT 1 DROP DATABASE x` | blocked |
+| `DENY` | blocked |
+| `SHUTDOWN` | blocked |
+| `THROW`, `REVERT`, `CHECKPOINT`, `RECONFIGURE`, `KILL` | classified as write |
+| `EXECUTE AS USER = 'x'` | **not covered** |
+| Read-only transaction on the database side | **not covered** (planned for v0.3.0) |
+| Statement timeout on the database side | **not covered** (planned for v0.3.0) |
+
+### SQLite
+
+| Construct | Status |
+|---|---|
+| `ATTACH`, `DETACH` | blocked |
+| `VACUUM … INTO` | blocked |
+| `VACUUM` (alone) | classified as write |
+| `load_extension(` | blocked |
+| `PRAGMA table_info(t)` and the other allowed read-only pragmas (`table_xinfo`, `index_list`, `index_info`, `index_xinfo`, `foreign_key_list`, `database_list`, `table_list`, `collation_list`, `function_list`, `compile_options`) | read |
+| `PRAGMA x = …`, `PRAGMA x(v)` for a setting, any pragma not on the list | blocked |
+| A pragma added with `QUERYPROXY_EXTRA_SQLITE_PRAGMAS` | allowed in the bare form only |
+| `EXPLAIN VACUUM INTO '/tmp/x'` | blocked |
+| Files outside `QUERYPROXY_SQLITE_ALLOWED_DIR` | the connection form warns when the setting is empty; it does not block |
+| Read-only transaction and statement timeout | **not covered** (planned for v0.3.0) |
+
+### All dialects
+
+| Construct | Status |
+|---|---|
+| A listed function or procedure name inside a string literal, a comment or a dollar-quoted body (`SELECT 'pg_sleep(1)'`, `SELECT 1 -- dblink(`) | not affected |
+| `DESC analyze` (a table named `analyze`) | blocked (over-blocking) |
+| Code inside functions and procedures defined on the server | **not covered** |
+| `EXECUTE IMMEDIATE '<DML without WHERE>'` | blocked |
+| `EXECUTE IMMEDIATE '<DML with WHERE>'` | classified as write |
+| `EXECUTE IMMEDIATE <variable, expression or concatenation>` | blocked |
+| A statement that begins with an unknown keyword | classified as write |
 
 ## Dialects and the conservative fallback
 

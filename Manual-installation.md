@@ -28,7 +28,7 @@ Then run the three processes:
 
 ```bash
 php artisan serve                                                        # the web portal (http://localhost:7432)
-php artisan queue:work --queue=queries,default --tries=1 --timeout=310   # the worker
+php artisan queue:work --queue=queries,default --tries=1 --timeout=310   # the worker; --timeout = QUERYPROXY_EXECUTION_TIMEOUT + 10 (300 by default)
 php artisan schedule:work                                                # the scheduler
 ```
 
