@@ -11,9 +11,27 @@ DELETE FROM users;                    -- ✗ rejected
 DELETE FROM users WHERE id = 42;      -- ✓ allowed (still needs approval)
 ```
 
-This applies inside transactions too. There is no override — a full-table
-write must be expressed explicitly (e.g. `WHERE 1 = 1`), so it can never happen
-by accident.
+This applies inside transactions too. A `WHERE` clause that is statically
+always true counts as missing:
+
+```sql
+DELETE FROM users WHERE 1 = 1;        -- ✗ rejected
+DELETE FROM users WHERE true;         -- ✗ rejected
+DELETE FROM users WHERE id = 1 OR 1 = 1;  -- ✗ rejected
+```
+
+The check evaluates literals (numbers, plain strings, `TRUE`, `FALSE`,
+`NULL`), comparisons, `IS [NOT] NULL|TRUE|FALSE`, `AND`, `OR`, `NOT` and
+parentheses. An operand it cannot evaluate (a column, a function) is never
+counted as true: the detection is static and best-effort. A `WHERE` clause nested too deeply or too large to evaluate is
+rejected too (`… with a WHERE clause too complex to verify is not allowed`).
+There is no override, so a full-table write can never happen by accident.
+
+The rule also applies to the statement inside `EXPLAIN ANALYZE` and MariaDB
+`ANALYZE`, inside CTE bodies, T-SQL batches and dynamic SQL. PostgreSQL `DO`
+blocks are the exception: they are not inspected for this rule, are classified
+as a write, and always go through human approval, where the reviewer sees the
+full body.
 
 ### SELECT gets a LIMIT
 
@@ -115,15 +133,30 @@ untrusted one is refused, in either spelling of the clause. The **body** is then
 scanned against the always-blocked list above, so
 `DO $$ BEGIN DROP DATABASE prod; END $$` does not get through.
 
-**`SET`** is judged by the variable name, and only in its persistent scopes —
-`GLOBAL`, `PERSIST` and `PERSIST_ONLY`, in both the keyword form
-(`SET GLOBAL x = …`) and the variable form (`SET @@GLOBAL.x = …`). A
-`SESSION` / `LOCAL` write is never guarded. Refused are the variables that name a
-file path, load code into the server process or switch a protection off:
-`general_log`, `general_log_file`, `slow_query_log`, `slow_query_log_file`,
-`log_error`, `init_file`, `init_connect`, `plugin_dir`, `plugin_load`,
-`plugin_load_add`, `secure_file_priv`, `local_infile`. Names are matched
-exactly (case-insensitively, no wildcards), so `max_connections`, `wait_timeout`, `sql_mode` and `time_zone` pass.
+**`SET`** is judged by the variable name. Refused are the variables that name a
+file path, load code into the server process or switch a protection off.
+
+- *MySQL and MariaDB:* `general_log`, `general_log_file`, `slow_query_log`,
+  `slow_query_log_file`, `log_error`, `init_file`, `init_connect`, `plugin_dir`,
+  `plugin_load`, `plugin_load_add`, `secure_file_priv`, `local_infile`. Only the
+  persistent scopes are judged — `GLOBAL`, `PERSIST` and `PERSIST_ONLY`, in both
+  the keyword form (`SET GLOBAL x = …`) and the variable form
+  (`SET @@GLOBAL.x = …`). A `SESSION` write is never guarded, and `@name` is a
+  user variable, never a server setting.
+- *PostgreSQL:* `session_preload_libraries`, `local_preload_libraries`,
+  `dynamic_library_path`, `default_transaction_read_only`,
+  `transaction_read_only`, `session_replication_role`,
+  `allow_system_table_mods`, `lo_compat_privileges`, `zero_damaged_pages`,
+  `ignore_checksum_failure`. These are refused in **every** scope — `SET x`,
+  `SET LOCAL x`, `SET SESSION x`, `SET x TO …` — because a session-level change
+  is exactly what they are abused for. The same applies when the target
+  database is unknown.
+- *Every driver:* `set_config('<name>', …)` is refused for any listed name,
+  with either value of the third argument.
+
+Names are matched exactly (case-insensitively, no wildcards), so
+`max_connections`, `wait_timeout`, `sql_mode`, `time_zone` and, on PostgreSQL,
+`work_mem` and `search_path` pass.
 
 These two lists can be **extended** for your installation with
 `QUERYPROXY_EXTRA_UNTRUSTED_LANGUAGES` and
@@ -131,6 +164,39 @@ These two lists can be **extended** for your installation with
 pragma lists have their own `QUERYPROXY_EXTRA_*` settings. See
 [Configuration](Configuration). They can only add: the built-in entries
 are the floor, and configuration cannot shorten them.
+
+### Text the guard reads differently from the server
+
+Some text is read differently by the guard's lexer and by the database. Rather
+than guess, the guard rejects it or inspects it under both readings:
+
+- **SQL that is not valid UTF-8** (`SQL must be valid UTF-8.`), or in which the
+  lexer finds no statement (`QueryProxy could not read this SQL: …`).
+- **A byte-order mark or Unicode whitespace** (U+FEFF, U+0085, U+00A0, U+1680,
+  U+180E, U+2000–U+200B, U+2028, U+2029, U+202F, U+205F, U+3000) outside string
+  literals, quoted identifiers and comments, on every driver and inside dynamic
+  SQL. The lexer glues such a character to the neighbouring word, while a server
+  may treat it as a separator.
+- **MariaDB executable comments** (`/*M!100000 … */`). On the `mariadb` driver
+  the body is read as SQL and nesting deeper than 3 levels is rejected. On the
+  `mysql` driver `/*M!` stays a plain comment, so connect a MariaDB server with
+  the `mariadb` driver. When the target database is unknown, `/*M!` is rejected
+  outright.
+- **Version-conditional comments** (`/*!NNNNN … */`) on the `mysql` and
+  `mariadb` drivers. A comment like this is checked twice, once as if the server
+  runs the body and once as if it skips it; the statement is rejected if either
+  reading is refused or if the two readings differ in statement count,
+  transaction state, type or prepared text. Also rejected (a change from
+  earlier releases): different versions in one request
+  (`SELECT /*!40101 1 */, /*!50503 2 */` is one), a version of other than 5
+  digits (5 or 6 on MariaDB), a versioned comment nested in or holding another
+  comment, and one with `*/` inside a string or line comment in its body.
+- **PostgreSQL backslashes and `#`.** A backslash is allowed only in comments,
+  dollar-quoted bodies, `E'…'` strings and well-formed `U&` strings; anywhere
+  else (including a plain string such as `'a\'`) it is rejected, because
+  PostgreSQL and MySQL disagree on what it means. `#` is rejected outside
+  literals, quoted identifiers and comments. The same rules apply when the
+  target database is unknown; MySQL and MariaDB are unaffected.
 
 ### What the denylist is not
 
@@ -162,8 +228,10 @@ What the guard does with each construct, per dialect. **Blocked** means the
 request is rejected. **Classified as write** means it is not rejected but runs
 as an approval-gated write (a `DELETE` / `UPDATE` still needs its `WHERE`).
 **Read** is a plain read. **Not covered** means the guard does nothing about it
-today. Behaviour is verified against the guard's unit tests; it has not been
-run against live PostgreSQL, MySQL or SQL Server servers.
+today. Behaviour is verified against the guard's unit tests. For PostgreSQL, the
+verdict and its effect on the server are also checked against a live server
+(the `live-pgsql` test group); MySQL, MariaDB and SQL Server have not been run
+against live servers.
 
 ### PostgreSQL
 
@@ -185,7 +253,11 @@ run against live PostgreSQL, MySQL or SQL Server servers.
 | `pg_read_file`, `pg_read_binary_file`, `pg_ls_dir`, `lo_import`, `lo_export` (quoted and `U&` spellings included) | blocked |
 | `set_config('literal', …)` | classified as write |
 | `set_config(<not a literal>, …)` | blocked |
-| `set_config('session_preload_libraries', …)` and other PostgreSQL settings | classified as write; the dangerous-variable list covers MySQL variables only (**not covered**) |
+| `set_config('session_preload_libraries', …)` and the other listed PostgreSQL settings | blocked |
+| `SET` / `SET LOCAL` / `SET SESSION` of a listed PostgreSQL setting | blocked in every scope |
+| `SET work_mem`, `set_config('search_path', …)` and other unlisted settings | classified as write |
+| `DELETE FROM t WHERE 1 = 1`, `WHERE true`, `WHERE id = 1 OR 1 = 1` | blocked (always-true `WHERE`) |
+| `DO` block with `DELETE FROM t` and no `WHERE` | classified as write; exempt from the `WHERE` rule, decided at approval |
 | `PREPARE n AS <statement>` | classified as write; the statement is judged by its own rules |
 | `WITH x AS (DELETE FROM t) SELECT …` (no `WHERE`) | blocked |
 | `WITH x AS (UPDATE t SET a=1 WHERE id=1 RETURNING …) SELECT …` | classified as write |
@@ -193,7 +265,8 @@ run against live PostgreSQL, MySQL or SQL Server servers.
 | `WITH` nested more than 3 levels, or unreadable | blocked |
 | `INSERT` / `MERGE` body inside a CTE | classified as write; the body gets no separate `WHERE` check (**not covered**) |
 | `DO` block / `plpgsql` `EXECUTE format(…)`, function and procedure bodies | only plainly written text is scanned (**not covered** beyond that) |
-| `#` (bitwise XOR) read as a comment by the lexer | **not covered** |
+| `#` outside a literal, quoted identifier or comment | blocked |
+| Backslash outside a comment, dollar-quoted body, `E'…'` or well-formed `U&` string | blocked |
 | `SELECT … FOR UPDATE` | read (locks rows) |
 | `DENY` | blocked (`;`-separated or standalone forms) |
 | Read-only transaction on the database side | **not covered** (planned for v0.3.0) |
@@ -207,7 +280,13 @@ run against live PostgreSQL, MySQL or SQL Server servers.
 | `EXPLAIN ANALYZE UPDATE t SET a=1 WHERE id=1` | classified as write |
 | `EXPLAIN ANALYZE DELETE FROM t` (no `WHERE`) | blocked |
 | `EXPLAIN` without `ANALYZE` | read |
-| MariaDB `ANALYZE <DML>` | classified as write; the `WHERE` rule is **not covered** |
+| MariaDB `ANALYZE UPDATE t SET a=1 WHERE id=1` (also `ANALYZE FORMAT=JSON …`) | classified as write |
+| MariaDB `ANALYZE DELETE FROM t` (no `WHERE`) | blocked |
+| MariaDB `ANALYZE SELECT …` | judged as the `SELECT` inside it |
+| MariaDB `ANALYZE DROP TABLE t`, `ANALYZE TRUNCATE …`, `ANALYZE SET …`, `(ANALYZE …)` | blocked |
+| `ANALYZE TABLE t` (and `NO_WRITE_TO_BINLOG` / `LOCAL` forms) | classified as write, unchanged |
+| `/*M!100000 DELETE FROM t */` (`mariadb` driver) | the body is inspected; plain comment on the `mysql` driver |
+| Versioned `/*!NNNNN … */` comments | the body is inspected under both readings; mixed versions and odd digit counts blocked (see above) |
 | `SELECT … INTO @var` | read |
 | `SELECT … INTO OUTFILE` / `INTO DUMPFILE` | blocked |
 | `get_lock`, `release_lock` | classified as write |

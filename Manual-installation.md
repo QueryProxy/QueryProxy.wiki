@@ -38,6 +38,12 @@ php artisan schedule:work                                                # the s
 > approved and then sit in the queue forever. In production, keep it alive with
 > a process supervisor (systemd, Supervisor) and set its `--timeout` slightly
 > above `QUERYPROXY_EXECUTION_TIMEOUT`.
+>
+> The `retry_after` warning (at or below the execution timeout) is logged when
+> `queue:work` starts, and also for `queue:work --once` and `queue:listen`.
+> If you run the worker from the repository's Compose example, its `--timeout`
+> comes from the image entrypoint (`QUERYPROXY_EXECUTION_TIMEOUT` + 10); on a
+> manual install you set the number yourself.
 
 ## Production notes
 

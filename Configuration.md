@@ -43,8 +43,8 @@ set; this page explains the ones you'll actually change.
 > it above the execution timeout, because the query job is stopped at that
 > point; the default +30 leaves a margin. A value at or below it lets a slow
 > query be re-reserved while it is still running and then marked failed, even
-> though its write may commit, and logs a warning when a `queue:work` worker
-> starts. A fixed `*_QUEUE_RETRY_AFTER=330` left
+> though its write may commit, and logs a warning when `queue:work` (daemon or
+> `--once`) or `queue:listen` starts. A fixed `*_QUEUE_RETRY_AFTER=330` left
 > over from the 0.2.0 `.env.example` stops the derivation, so remove it unless
 > you set it on purpose.
 
@@ -158,6 +158,18 @@ php artisan queue:work --queue=queries,default --tries=1 --timeout=310
 In a manual setup this number is not derived for you: if you change
 `QUERYPROXY_EXECUTION_TIMEOUT`, change `--timeout` to match (the Docker
 entrypoint derives it itself).
+
+The same warning (`retry_after` at or below the execution timeout) is logged
+once when `queue:listen` or `queue:work --once` starts, not only for a daemon
+`queue:work`. The short-lived `queue:work --once` processes that `queue:listen`
+spawns do not repeat it.
+
+In the repository's `docker-compose.yml`, the separate `worker` example no
+longer hard-codes `--timeout=310`: it passes `QUERYPROXY_WORKER_TIMEOUT`, which
+the image entrypoint derives as `QUERYPROXY_EXECUTION_TIMEOUT` + 10. Set
+`QUERYPROXY_EXECUTION_TIMEOUT` on that service and the worker follows. This
+needs the image's default entrypoint, so do not override `entrypoint:` on the
+worker service.
 
 ## Result storage on S3
 
