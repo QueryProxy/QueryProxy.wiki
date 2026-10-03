@@ -31,7 +31,10 @@ The rule also applies to the statement inside `EXPLAIN ANALYZE` and MariaDB
 `ANALYZE`, inside CTE bodies, T-SQL batches and dynamic SQL. PostgreSQL `DO`
 blocks are the exception: they are not inspected for this rule, are classified
 as a write, and always go through human approval, where the reviewer sees the
-full body.
+full body. Dynamic SQL inside a `DO` body (PL/pgSQL `EXECUTE`) is the other
+side of that bargain: the statement it runs is built at run time and cannot be
+read, so it is rejected outright (see
+[Judged by the dangerous part](#judged-by-the-dangerous-part-not-the-keyword)).
 
 ### SELECT gets a LIMIT
 
@@ -101,6 +104,9 @@ whatever the role:
   `pg_read_binary_file()`, `pg_ls_dir()`, `lo_import()` and `lo_export()` —
   schema-qualified calls (`pg_catalog.pg_read_file(…)`) included. Only the call
   form is caught; a column or alias with the same name is not blocked.
+- PostgreSQL functions that run SQL handed to them as a string, which the guard
+  cannot read: `query_to_xml*`, `ts_stat`, `ts_rewrite`, `crosstab*` and
+  `connectby`.
 
 These checks run against a **comment-normalized** form of the statement, so
 tricks like `DROP/**/DATABASE` or a leading `/* … */` comment cannot smuggle a
@@ -127,11 +133,30 @@ listed yet (`plpython4u`) is refused on sight. Everything else installs
 normally: `pg_stat_statements`, `pgcrypto`, `uuid-ossp`, `postgis`, `plv8`,
 `plpgsql`. A `CREATE EXTENSION` whose name cannot be read is refused.
 
-**`DO`** is judged by its `LANGUAGE` clause. No clause means PostgreSQL's
-default `plpgsql`, which passes, as does any explicitly trusted language; an
-untrusted one is refused, in either spelling of the clause. The **body** is then
-scanned against the always-blocked list above, so
-`DO $$ BEGIN DROP DATABASE prod; END $$` does not get through.
+**`DO` blocks and routine bodies.** A PostgreSQL `DO` block, `CREATE FUNCTION`
+or `CREATE PROCEDURE` carries a body in another language, so the guard reads
+the body with PostgreSQL's own lexical rules (comments, `'…'`, `E'…'`, `U&'…'`,
+quoted identifiers and nested dollar-quoted strings), not MySQL's, and applies
+the same blocked-function and guarded-setting rules as to top-level SQL. So
+`DO $$ BEGIN DROP DATABASE prod; END $$` and a `pg_read_file(…)` call hidden
+behind a backslash or a comment do not get through. On top of that:
+
+- Only the `plpgsql` and `sql` languages are accepted. A `DO` block without a
+  `LANGUAGE` clause runs in PostgreSQL's default, `plpgsql`; a `CREATE FUNCTION`
+  / `PROCEDURE` needs an explicit `LANGUAGE plpgsql` or `sql` unless it has a
+  SQL-standard `RETURN` body. Any other language is refused, trusted or
+  not, and so is one the guard cannot read as a plain name; a quoted name keeps
+  its case, so `LANGUAGE "PLPGSQL"` is refused. `CREATE LANGUAGE` and
+  `ALTER LANGUAGE … RENAME` are refused as well.
+- A body that uses dynamic SQL (`EXECUTE`) is refused, trigger functions
+  included, because the statement it runs is built at run time. Trigger
+  `EXECUTE FUNCTION|PROCEDURE` clauses are not affected.
+- `BEGIN ATOMIC` bodies, and `CREATE FUNCTION` / `CREATE PROCEDURE` without a
+  body, are refused.
+- A `SET` clause on a routine (`CREATE/ALTER FUNCTION|PROCEDURE … SET`), a
+  database (`ALTER DATABASE … SET`) or a role (`ALTER ROLE|USER … SET`) goes
+  through the guarded-setting rule below. If the setting cannot be resolved,
+  the statement is refused.
 
 **`SET`** is judged by the variable name. Refused are the variables that name a
 file path, load code into the server process or switch a protection off.
@@ -142,7 +167,9 @@ file path, load code into the server process or switch a protection off.
   persistent scopes are judged — `GLOBAL`, `PERSIST` and `PERSIST_ONLY`, in both
   the keyword form (`SET GLOBAL x = …`) and the variable form
   (`SET @@GLOBAL.x = …`). A `SESSION` write is never guarded, and `@name` is a
-  user variable, never a server setting.
+  user variable, never a server setting. `SET STATEMENT … FOR <statement>`
+  (MariaDB) is judged twice: its assignments by the rule above, and the
+  statement after `FOR` as if it had been submitted on its own.
 - *PostgreSQL:* `session_preload_libraries`, `local_preload_libraries`,
   `dynamic_library_path`, `default_transaction_read_only`,
   `transaction_read_only`, `session_replication_role`,
@@ -153,10 +180,16 @@ file path, load code into the server process or switch a protection off.
   database is unknown.
 - *Every driver:* `set_config('<name>', …)` is refused for any listed name,
   with either value of the third argument.
+- *Every driver, every scope:* `sql_mode`. `NO_BACKSLASH_ESCAPES` and
+  `ANSI_QUOTES` change what a backslash and a double quote mean, which the guard
+  cannot follow, so `SET sql_mode`, `SET SESSION sql_mode`, `SET @@sql_mode`
+  and `set_config('sql_mode', …)` are refused. Reading it passes. See
+  [the next section](#text-the-guard-reads-differently-from-the-server) for the
+  matching check at execution time.
 
 Names are matched exactly (case-insensitively, no wildcards), so
-`max_connections`, `wait_timeout`, `sql_mode`, `time_zone` and, on PostgreSQL,
-`work_mem` and `search_path` pass.
+`max_connections`, `wait_timeout`, `time_zone` and, on PostgreSQL, `work_mem`
+and `search_path` pass.
 
 These two lists can be **extended** for your installation with
 `QUERYPROXY_EXTRA_UNTRUSTED_LANGUAGES` and
@@ -191,6 +224,14 @@ than guess, the guard rejects it or inspects it under both readings:
   (`SELECT /*!40101 1 */, /*!50503 2 */` is one), a version of other than 5
   digits (5 or 6 on MariaDB), a versioned comment nested in or holding another
   comment, and one with `*/` inside a string or line comment in its body.
+- **`sql_mode` on MySQL and MariaDB.** Besides refusing writes to it (above), the
+  executor reads `@@SESSION.sql_mode` before it runs the SQL and fails the
+  request, without running anything, when it contains `NO_BACKSLASH_ESCAPES` or
+  `ANSI_QUOTES`. QueryProxy sets a strict `sql_mode` on every connection it
+  opens, which replaces the server's default, so today the check only fires if
+  that setting changes or something in between alters the mode; a connection
+  that does end up with either flag is refused until the flag is removed. Other
+  drivers have no such check.
 - **PostgreSQL backslashes and `#`.** A backslash is allowed only in comments,
   dollar-quoted bodies, `E'…'` strings and well-formed `U&` strings; anywhere
   else (including a plain string such as `'a\'`) it is rejected, because
@@ -214,13 +255,15 @@ that person. (A new gap is still a valid security report; see the
 [security policy](https://github.com/QueryProxy/QueryProxy/blob/main/SECURITY.md).)
 
 That goes double for the `DO` body scan. It reads SQL written out in plain text;
-it cannot read SQL the block assembles at run time, so
-`EXECUTE format('DR' || 'OP DATABASE prod')` and `EXECUTE a_variable` pass it —
-and no static scan of a procedural body can do otherwise. A `DO` block in
-trusted `plpgsql` is still arbitrary server-side code. What the rule buys is the
-removal of the direct superuser-code-execution paths and of the plainly written
-forbidden statement; it is the last net under an approval that should not have
-been given, not a bound on what an approved block may do.
+it cannot read SQL the block assembles at run time, which is why dynamic SQL
+(`EXECUTE`) in a `DO` or routine body is refused rather than scanned. What stays
+outside its reach is the rest of what a block can do: a `DO` block in `plpgsql`
+is still arbitrary server-side code, and a plainly written `DELETE` without a
+`WHERE` in its body passes, because blocks are exempt from that rule and decided
+at approval. What the scan buys is the removal of the direct
+superuser-code-execution paths and of the plainly written forbidden statement;
+it is the last net under an approval that should not have been given, not a
+bound on what an approved block may do.
 
 ## Coverage
 
@@ -255,6 +298,7 @@ against live servers.
 | `set_config(<not a literal>, …)` | blocked |
 | `set_config('session_preload_libraries', …)` and the other listed PostgreSQL settings | blocked |
 | `SET` / `SET LOCAL` / `SET SESSION` of a listed PostgreSQL setting | blocked in every scope |
+| `SET sql_mode`, `set_config('sql_mode', …)` | blocked |
 | `SET work_mem`, `set_config('search_path', …)` and other unlisted settings | classified as write |
 | `DELETE FROM t WHERE 1 = 1`, `WHERE true`, `WHERE id = 1 OR 1 = 1` | blocked (always-true `WHERE`) |
 | `DO` block with `DELETE FROM t` and no `WHERE` | classified as write; exempt from the `WHERE` rule, decided at approval |
@@ -264,7 +308,12 @@ against live servers.
 | `WITH … DELETE FROM t` (statement after the `WITH`) | `WHERE` rule applies |
 | `WITH` nested more than 3 levels, or unreadable | blocked |
 | `INSERT` / `MERGE` body inside a CTE | classified as write; the body gets no separate `WHERE` check (**not covered**) |
-| `DO` block / `plpgsql` `EXECUTE format(…)`, function and procedure bodies | only plainly written text is scanned (**not covered** beyond that) |
+| `DO` block, `CREATE FUNCTION` / `CREATE PROCEDURE` containing `EXECUTE` (dynamic SQL), including trigger functions | blocked |
+| `DO` / `CREATE FUNCTION` / `CREATE PROCEDURE` in a language other than `plpgsql` or `sql`; `BEGIN ATOMIC` body; `CREATE FUNCTION` without a body; `CREATE LANGUAGE` | blocked |
+| `DO` / routine body calling a blocked function or setting a guarded setting (`PERFORM pg_read_file(…)`) | blocked; the body is read with PostgreSQL's lexical rules |
+| `CREATE/ALTER FUNCTION … SET`, `ALTER DATABASE … SET`, `ALTER ROLE … SET` of a listed setting | blocked |
+| `query_to_xml*`, `ts_stat`, `ts_rewrite`, `crosstab*`, `connectby` | blocked |
+| Plain `plpgsql` text inside a `DO` / routine body other than the above | scanned as written (**not covered** beyond that) |
 | `#` outside a literal, quoted identifier or comment | blocked |
 | Backslash outside a comment, dollar-quoted body, `E'…'` or well-formed `U&` string | blocked |
 | `SELECT … FOR UPDATE` | read (locks rows) |
@@ -287,6 +336,11 @@ against live servers.
 | `ANALYZE TABLE t` (and `NO_WRITE_TO_BINLOG` / `LOCAL` forms) | classified as write, unchanged |
 | `/*M!100000 DELETE FROM t */` (`mariadb` driver) | the body is inspected; plain comment on the `mysql` driver |
 | Versioned `/*!NNNNN … */` comments | the body is inspected under both readings; mixed versions and odd digit counts blocked (see above) |
+| `SET SESSION sql_mode = …`, `SET GLOBAL sql_mode = …`, `SET @@sql_mode = …`, `SET @@SESSION.sql_mode = …` | blocked in every scope |
+| `SELECT @@sql_mode`, `SHOW VARIABLES LIKE 'sql_mode'` | read |
+| Session `sql_mode` containing `NO_BACKSLASH_ESCAPES` or `ANSI_QUOTES` at execution | the request fails before the SQL runs |
+| MariaDB `SET STATEMENT … FOR <statement>` | the statement after `FOR` is judged by its own rules (`WHERE`, denylist, …); without one, blocked |
+| `SET GLOBAL general_log := 1` (space before `:=`) | blocked |
 | `SELECT … INTO @var` | read |
 | `SELECT … INTO OUTFILE` / `INTO DUMPFILE` | blocked |
 | `get_lock`, `release_lock` | classified as write |

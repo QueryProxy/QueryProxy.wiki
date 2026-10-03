@@ -23,8 +23,8 @@ set; this page explains the ones you'll actually change.
 | `QUERYPROXY_CHAT_INCLUDE_SQL` | `true` | Embed a SQL preview in chat notifications |
 | `QUERYPROXY_CONNECTION_HOST_DENYLIST` | — | Extra hosts blocked as connection targets (comma-separated) |
 | `QUERYPROXY_SQLITE_ALLOWED_DIR` | — | Restrict SQLite connection files to this directory |
-| `QUERYPROXY_EXTRA_UNTRUSTED_LANGUAGES` | — | Extra procedural languages the guard refuses in `CREATE EXTENSION` / `DO` (comma-separated); extends the built-in list |
-| `QUERYPROXY_EXTRA_DANGEROUS_VARIABLES` | — | Extra server variables refused in `SET GLOBAL` / `SET PERSIST` (comma-separated); extends the built-in list |
+| `QUERYPROXY_EXTRA_UNTRUSTED_LANGUAGES` | — | Extra procedural languages the guard refuses in `CREATE EXTENSION` (comma-separated); extends the built-in list. `DO`, `CREATE FUNCTION` and `CREATE PROCEDURE` accept only `plpgsql` and `sql` regardless |
+| `QUERYPROXY_EXTRA_DANGEROUS_VARIABLES` | — | Extra server variables the guard refuses in `SET` (persistent scopes on MySQL / MariaDB, every scope on PostgreSQL) and in `set_config` (comma-separated); extends the built-in list |
 | `QUERYPROXY_EXTRA_BLOCKED_FUNCTIONS` | — | Extra functions the guard refuses outright (comma-separated); extends the built-in list |
 | `QUERYPROXY_EXTRA_STATE_CHANGING_FUNCTIONS` | — | Extra functions that make a statement a write (comma-separated); extends the built-in list |
 | `QUERYPROXY_EXTRA_RESOURCE_CONSUMING_FUNCTIONS` | — | Extra functions that make a statement a write because they hold resources, such as sleeps (comma-separated); extends the built-in list |
@@ -54,9 +54,23 @@ second device within the same 30-second step means waiting for the next code.
 
 `QUERYPROXY_EXTRA_UNTRUSTED_LANGUAGES` and `QUERYPROXY_EXTRA_DANGEROUS_VARIABLES`
 add to the two lists the [SQL guards](SQL-guards) judge `CREATE EXTENSION`
-/ `DO` and `SET GLOBAL` by. They can only **extend**: the built-in entries are
+and `SET` by. They can only **extend**: the built-in entries are
 the floor, merged back on top of whatever the environment provides, so a trimmed
 list cannot disarm the guard.
+
+### MySQL / MariaDB targets: `sql_mode`
+
+The guard reads quotes and backslashes the default way, so a request is refused
+when the session `sql_mode` would read them differently. Before it runs the SQL
+on a `mysql` or `mariadb` connection, QueryProxy reads `@@SESSION.sql_mode`; if
+it contains `NO_BACKSLASH_ESCAPES` or `ANSI_QUOTES`, the request fails and
+nothing runs, with a message naming the flag. QueryProxy itself sets a strict
+`sql_mode` when it connects, which replaces the server's default, so if this
+fires, look for what changes the mode after connect (a proxy in between, a
+changed connection configuration); keeping the flags out of the server and
+connection-user defaults is still sensible, but on its own it will not clear
+it. Submitting a `SET` that changes `sql_mode` is refused on every
+driver (see [SQL guards](SQL-guards)).
 
 ## Application key and HTTPS
 
