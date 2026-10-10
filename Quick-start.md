@@ -61,7 +61,7 @@ docker exec -it queryproxy php artisan queryproxy:create-admin
 ## Demo accounts
 
 Demo seeding is **off by default**. To explore with sample data, set
-`QUERYPROXY_SEED_DEMO=true`. That seeds a demo team with one account per role:
+`QUERYPROXY_SEED_DEMO=true`. That seeds a global admin plus a demo team with one DBA, one developer and one auditor:
 
 | Role | Email |
 | :-- | :-- |

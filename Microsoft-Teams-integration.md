@@ -10,8 +10,9 @@ webhook or a Power Automate flow) can call to approve or reject.
    same secret for the action endpoint below) can only be set by a **system
    administrator**. Both are stored encrypted. An integration cannot be saved
    without a secret, so the first save is an administrator's. The webhook URL
-   must be `https://` on `*.webhook.office.com` or `*.logic.azure.com` (extend
-   the list with `QUERYPROXY_CHAT_WEBHOOK_ALLOWED_HOSTS`).
+   must be `https://` and its host must be on the allowlist (`hooks.slack.com`,
+   `*.webhook.office.com` and `*.logic.azure.com` by default; the list is shared
+   across chat providers; extend it with `QUERYPROXY_CHAT_WEBHOOK_ALLOWED_HOSTS`).
 
 > [!WARNING]
 > **Breaking change — the signing secret is administrator-only.** From this
@@ -27,7 +28,8 @@ it back needs a signing secret only an administrator can set. To switch the
 integration off, a DBA unticks the **Enabled** flag and saves.
 
 New requests are posted as a card with the requester, connection, statement
-count, a SQL preview and a **Review in QueryProxy** link. Decisions are
+count, a SQL preview (cut at 400 characters; turn it off with
+`QUERYPROXY_CHAT_INCLUDE_SQL=false`) and a **Review in QueryProxy** link. Decisions are
 announced back to the channel as they happen.
 
 Each card also carries a single-use **action token** for that request, in a

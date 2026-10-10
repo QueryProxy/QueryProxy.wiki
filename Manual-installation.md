@@ -20,6 +20,7 @@ php artisan key:generate
 
 touch database/database.sqlite
 php artisan migrate            # add --seed for the demo team
+php artisan queryproxy:create-admin   # the first administrator (skip it if you seeded the demo team)
 
 npm install && npm run build
 ```

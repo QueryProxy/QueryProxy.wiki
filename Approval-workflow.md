@@ -8,11 +8,11 @@ guide walks through who can do what, and what happens to a request at each step.
 | **Admin** | Everything, system-wide: teams, users, all settings. Set per user (`is_admin`). |
 | **DBA** | Manage connections and masking rules, grant access, approve/reject requests; can also submit queries on any of the team's connections. |
 | **Developer** | Submit queries through granted connections, view own (masked) results. |
-| **Auditor** | Read-only access to the audit log, request histories and the team's connections; cannot see result rows. |
+| **Auditor** | Read-only access to the audit log (and its CSV export) and to the team's Requests list and request detail (SQL, status, requester, reviewer, approval trace); cannot view or download result rows, and has no access to connections, approvals, masking or ChatOps settings. |
 
 Admin is global; DBA, Developer and Auditor are **per team**. A user can belong
 to several teams with different roles. Connections, requests, masking rules and
-audit logs never cross team boundaries.
+audit logs never cross team boundaries. The audit log itself is reserved to Auditors and Admins.
 
 ## Connections and grants
 
@@ -62,7 +62,9 @@ pending ──▶ approved ──▶ queued ──▶ running ──▶ complete
 
 Requesters are notified when their request is decided and when execution
 finishes; DBAs are notified of new submissions. Notifications appear in the
-portal's bell menu and, when configured, in your chat channel.
+portal's bell menu. Submission and decision notifications also go to your chat
+channel when configured; the "execution finished" notification reaches the
+requester in the portal only.
 
 ## The audit trail
 

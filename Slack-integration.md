@@ -19,8 +19,9 @@ verified.
    enabled flag; the app's **signing secret** can only be entered by a **system
    administrator**. Both are stored encrypted. An integration cannot be saved
    without a secret, so the first save is an administrator's. The webhook URL
-   must be `https://` on `hooks.slack.com` (extend the list with
-   `QUERYPROXY_CHAT_WEBHOOK_ALLOWED_HOSTS`).
+   must be `https://` and its host must be on the allowlist (`hooks.slack.com`,
+   `*.webhook.office.com` and `*.logic.azure.com` by default; the list is shared
+   across chat providers; extend it with `QUERYPROXY_CHAT_WEBHOOK_ALLOWED_HOSTS`).
 5. As a system administrator, open **Teams & Users → Manage users** and fill
    each reviewer's **Slack member ID** (e.g.
    `U0123ABC` — visible in a Slack profile under *Copy member ID*). This maps
@@ -46,7 +47,8 @@ off, with everything else kept.
 ## What it looks like
 
 When a request is submitted, QueryProxy posts a message with the requester,
-the connection, a SQL preview and three actions: **Approve**, **Reject** and
+the connection, a SQL preview (cut at 400 characters; turn it off with
+`QUERYPROXY_CHAT_INCLUDE_SQL=false`) and three actions: **Approve**, **Reject** and
 **Open in QueryProxy**. After a decision the message is updated in place —
 buttons disappear and the outcome is shown, so a request can't be decided twice
 from a stale message.

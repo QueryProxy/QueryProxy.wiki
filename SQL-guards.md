@@ -105,16 +105,18 @@ whatever the role:
   schema-qualified calls (`pg_catalog.pg_read_file(…)`) included. Only the call
   form is caught; a column or alias with the same name is not blocked.
 - PostgreSQL functions that run SQL handed to them as a string, which the guard
-  cannot read: `query_to_xml*`, `ts_stat`, `ts_rewrite`, `crosstab*` and
-  `connectby`.
+  cannot read: `query_to_xml`, `query_to_xmlschema`, `query_to_xml_and_xmlschema`,
+  `xpath_table`, `ts_stat`, `ts_rewrite`, `crosstab*` and `connectby`.
 
 These checks run against a **comment-normalized** form of the statement, so
 tricks like `DROP/**/DATABASE` or a leading `/* … */` comment cannot smuggle a
 blocked statement past them.
 
 `DROP TABLE`, `TRUNCATE` and `ALTER` are **not** blocked outright — they run as
-approval-gated writes, but are flagged as **DDL / destructive** so a DBA sees
-exactly what they're approving.
+approval-gated writes, but a request containing DDL is flagged at submission: a
+**DDL** badge shows in the approval queue and on the request detail page, and
+the Slack and Teams submission notifications carry a DDL marker (the later
+approved/rejected notifications do not). A request without DDL shows no flag.
 
 Database administration belongs in your infrastructure tooling, not in a query
 portal.
@@ -312,7 +314,7 @@ against live servers.
 | `DO` / `CREATE FUNCTION` / `CREATE PROCEDURE` in a language other than `plpgsql` or `sql`; `BEGIN ATOMIC` body; `CREATE FUNCTION` without a body; `CREATE LANGUAGE` | blocked |
 | `DO` / routine body calling a blocked function or setting a guarded setting (`PERFORM pg_read_file(…)`) | blocked; the body is read with PostgreSQL's lexical rules |
 | `CREATE/ALTER FUNCTION … SET`, `ALTER DATABASE … SET`, `ALTER ROLE … SET` of a listed setting | blocked |
-| `query_to_xml*`, `ts_stat`, `ts_rewrite`, `crosstab*`, `connectby` | blocked |
+| `query_to_xml`, `query_to_xmlschema`, `query_to_xml_and_xmlschema`, `xpath_table`, `ts_stat`, `ts_rewrite`, `crosstab*`, `connectby` | blocked |
 | Plain `plpgsql` text inside a `DO` / routine body other than the above | scanned as written (**not covered** beyond that) |
 | `#` outside a literal, quoted identifier or comment | blocked |
 | Backslash outside a comment, dollar-quoted body, `E'…'` or well-formed `U&` string | blocked |
@@ -400,7 +402,8 @@ against live servers.
 | `PRAGMA x = …`, `PRAGMA x(v)` for a setting, any pragma not on the list | blocked |
 | A pragma added with `QUERYPROXY_EXTRA_SQLITE_PRAGMAS` | allowed in the bare form only |
 | `EXPLAIN VACUUM INTO '/tmp/x'` | blocked |
-| Files outside `QUERYPROXY_SQLITE_ALLOWED_DIR` | the connection form warns when the setting is empty; it does not block |
+| Files outside `QUERYPROXY_SQLITE_ALLOWED_DIR` | setting filled: rejected. Setting empty: any path outside the application directory is allowed and the connection form shows a warning |
+| Files inside the application directory (QueryProxy's default SQLite database lives there) | always rejected, whatever the setting |
 | Read-only transaction and statement timeout | **not covered** (planned for v0.3.0) |
 
 ### All dialects

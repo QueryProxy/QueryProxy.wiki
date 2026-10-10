@@ -1,12 +1,23 @@
-Masking rules make sure PII never reaches a developer's screen — or QueryProxy's
-own storage. Rules are managed by DBAs under **Masking**.
+Masking rules keep PII out of the result data a developer sees — and out of
+QueryProxy's own result storage. Rules are managed by DBAs under **Masking**.
 
 ## Mask-on-write
 
 Masking runs **inside the result stream**: as the worker cursors through a
 result set, every row is masked *before* it is written to the result file. The
-unmasked version of a result never exists on disk, so it can never be viewed,
-downloaded or leaked later. There is no "unmask" toggle by design.
+unmasked version of a result never exists on disk, so stored result data can
+never be viewed or downloaded unmasked later. There is no "unmask" toggle by
+design.
+
+> **Known limitation.** Masking covers result data only. The error message of a
+> failed execution is not masked, and a database driver error can echo a row
+> value (for example PostgreSQL's `invalid input syntax for type integer:
+> "alice@example.com"`). That message is shown on the request detail and in
+> the requester's notification (first 120 characters), and recorded in the audit
+> log, so it can contain unmasked data. In the normal execution path
+> credentials, host and database name are redacted from it; masking rules are
+> not applied. A failure outside that path (a queue job failure) stores the raw
+> exception message with no redaction at all.
 
 ## Rule types
 
@@ -88,7 +99,8 @@ Defaults are idempotent — adding them twice creates nothing new.
 
 The **playground** at the bottom of the Masking page previews your enabled
 rules: enter a column name and a sample value, see exactly what a result would
-show. Invalid regex patterns are rejected at save time, and patterns that risk
+show. The playground is not filtered by connection, so it applies every enabled
+rule of the team. Invalid regex patterns are rejected at save time, and patterns that risk
 catastrophic backtracking (ReDoS) are rejected too — a broken or runaway pattern
 can never silently match nothing in production.
 
