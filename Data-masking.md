@@ -9,15 +9,72 @@ unmasked version of a result never exists on disk, so stored result data can
 never be viewed or downloaded unmasked later. There is no "unmask" toggle by
 design.
 
-> **Known limitation.** Masking covers result data only. The error message of a
-> failed execution is not masked, and a database driver error can echo a row
-> value (for example PostgreSQL's `invalid input syntax for type integer:
-> "alice@example.com"`). That message is shown on the request detail and in
-> the requester's notification (first 120 characters), and recorded in the audit
-> log, so it can contain unmasked data. In the normal execution path
-> credentials, host and database name are redacted from it; masking rules are
-> not applied. A failure outside that path (a queue job failure) stores the raw
-> exception message with no redaction at all.
+## Error messages
+
+A failed execution has text too, and a database driver error can echo the values
+that broke it (for example PostgreSQL's `invalid input syntax for type integer:
+"alice@example.com"`, MySQL's `Duplicate entry 'bob@example.com'`, or the SQL
+itself). So the error message goes through masking before it is stored or shown,
+the same **mask-on-write** principle as result data:
+
+1. **Redaction.** The connection's own password, username, host and database
+   name are replaced with `[redacted]`.
+2. **Regex rules.** Every enabled content rule of the connection masks what it
+   matches, in place, with its own strategy. A connection with no rules gets the
+   redaction only.
+3. **Column rules, fail-closed.** If the message names a column that a column
+   rule covers, every literal value in it (quoted values, `Duplicate entry '…'`,
+   `Key (…)=(…)`) is masked with the strongest strategy among the matching
+   column rules (`full`, then `hash`, then `partial`). If the quotes in such a
+   message do not balance (a stray apostrophe, as in MySQL's `doesn't exist`,
+   would shift the pairing), the whole message becomes `*****`. PostgreSQL's
+   `Failing row contains (…)` does not name a column, so when the connection has
+   any rule the whole row is masked.
+4. **Fail-closed otherwise.** If a regex cannot be evaluated, the whole message
+   becomes `*****`. If no connection is left to take the rules from, or masking
+   itself fails, the stored text is the fixed `Job failed; details in
+   application log.`
+
+The result is what the request detail, the requester's notification (first 120
+characters) and the audit log show. The **raw message is written to the
+application log only.** The queue job's own failure handler (`failed()`) uses
+the same path, so a failure outside the normal execution path no longer stores
+raw text, and the requester is notified and the failure audited exactly once.
+
+> **What this does not cover.** A bare, unquoted value in a message (for example
+> `value 42`) is caught only by a regex rule, not by a column rule. The error
+> carries the SQL as written: string literals are quoted, numbers are not
+> (`WHERE national_id = 12345678901`). Keep content rules for sensitive formats
+> enabled. A connection **test** reports its errors through a separate path,
+> outside this one.
+
+### After upgrading
+
+Messages stored by earlier versions stay unmasked until you mask them. Run,
+once:
+
+```bash
+php artisan queryproxy:mask-error-messages --dry-run   # report only
+php artisan queryproxy:mask-error-messages
+```
+
+The command re-masks the `error_message` of existing query requests and the copy
+inside in-app "request failed" notifications, using each connection's current
+rules. A request or connection that no longer exists gets the fixed message.
+Timestamps and read state are kept, and the run is recorded as one
+`error_messages.masked` audit entry. Running it again with the same rules
+changes nothing; after a rule change it applies the current rules, and it can
+only add masking, never remove it. New messages are masked with the rules in
+force when they are written; changing a rule does not re-mask stored messages by
+itself. A record whose connection rules cannot be read is skipped, left
+unchanged and reported, and the command exits with an error.
+
+> [!IMPORTANT]
+> **The audit log is immutable, so the command cannot touch it.** Audit entries
+> written by earlier versions (`request.execution_failed`,
+> `execution.late_completion`) keep the unmasked message text, and an auditor
+> can still read and export it. Only failures from the upgrade on are masked
+> there.
 
 ## Rule types
 
