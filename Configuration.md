@@ -203,5 +203,6 @@ instead.
 
 The default Docker image ships `pdo_pgsql`, `pdo_mysql` and `pdo_sqlite`. To
 proxy Microsoft SQL Server databases, extend the Dockerfile with Microsoft's
-ODBC driver and the `sqlsrv` / `pdo_sqlsrv` PECL extensions (the README's
-"SQL Server support" section lists the required extensions).
+ODBC driver and the `sqlsrv` / `pdo_sqlsrv` PECL extensions (see
+[SQL Server targets](https://queryproxy.com/docs/configuration/#sql-server-targets)
+on the site docs).
