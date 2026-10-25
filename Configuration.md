@@ -266,6 +266,11 @@ DB_PASSWORD=change-me
 This is the *application* database — the databases you proxy are configured in
 the UI under **Connections**, per team, with encrypted credentials.
 
+**Tested versions.** Target databases: PostgreSQL 17, MySQL 8.4, MariaDB 11.4
+and 11.8, SQL Server 2022 and SQLite. Application database: SQLite, MySQL 8.4,
+MariaDB 11.4 and 11.8, and PostgreSQL 17. Other versions may work but are not
+tested.
+
 ## Queue
 
 The queue is database-backed by default (no Redis required). To move it to
