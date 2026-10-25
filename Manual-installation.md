@@ -38,7 +38,11 @@ php artisan schedule:work                                                # the s
 > never inside a web request. Without a running worker, requests will be
 > approved and then sit in the queue forever. In production, keep it alive with
 > a process supervisor (systemd, Supervisor) and set its `--timeout` slightly
-> above `QUERYPROXY_EXECUTION_TIMEOUT`.
+> above `QUERYPROXY_EXECUTION_TIMEOUT`. That value has an upper limit of 86400
+> seconds: a larger valid number is not an error, it is clamped to 86400. The
+> Docker entrypoint prints an `[entrypoint]` warning when it clamps; on a manual
+> install the app clamps silently, so keep `--timeout` consistent with the
+> clamped value (86400 + 10).
 >
 > The `retry_after` warning (at or below the execution timeout) is logged when
 > `queue:work` starts, and also for `queue:work --once` and `queue:listen`.

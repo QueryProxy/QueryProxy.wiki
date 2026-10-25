@@ -8,11 +8,24 @@ guide walks through who can do what, and what happens to a request at each step.
 | **Admin** | Everything, system-wide: teams, users, all settings. Set per user (`is_admin`). |
 | **DBA** | Manage connections and masking rules, grant access, approve/reject requests; can also submit queries on any of the team's connections. |
 | **Developer** | Submit queries through granted connections, view own (masked) results. |
-| **Auditor** | Read-only access to the audit log (and its CSV export) and to the team's Requests list and request detail (SQL, status, requester, reviewer, approval trace); cannot view or download result rows, and has no access to connections, approvals, masking or ChatOps settings. |
+| **Auditor** | Read-only access to the audit log (and its CSV export) and to the team's Requests list and request detail (SQL, status, requester, reviewer, approval trace, DDL flag); cannot view or download result rows, and has no access to connections, approvals, masking or ChatOps settings. |
 
 Admin is global; DBA, Developer and Auditor are **per team**. A user can belong
 to several teams with different roles. Connections, requests, masking rules and
-audit logs never cross team boundaries. The audit log itself is reserved to Auditors and Admins.
+audit logs never cross team boundaries.
+
+The audit log is reserved to the Auditor and the Admin; a DBA has no access to it.
+
+### Suspending and deleting users
+
+An Admin can **suspend** a user on the Users screen. A suspended user cannot sign
+in, open sessions end, and their Slack and Teams identities stop working; their
+pending requests stay and are decided under the normal rules. Resume restores
+access. **Deleting** a user is a soft delete with the same effect, and it also
+cancels their `pending` requests (audited as `request.cancelled` with actor
+`system`); approved and queued requests are left alone. Request history is kept:
+the foreign keys refuse a hard delete, and a deleted user's e-mail address stays
+reserved. Nobody can suspend or delete their own account.
 
 ## Connections and grants
 
@@ -39,11 +52,24 @@ pending ──▶ approved ──▶ queued ──▶ running ──▶ complete
   that violate a guard never enter the queue.
 - **Pending.** The request waits indefinitely until someone decides; there is
   no auto-expiry. Team DBAs are notified in the portal and, if configured, in
-  [Slack](Slack-integration) / [Teams](Microsoft-Teams-integration).
+  [Slack](Slack-integration) / [Teams](Microsoft-Teams-integration). After
+  `QUERYPROXY_PENDING_REMIND_AFTER` hours (default `4`; `0` turns it off) the
+  team's DBAs and admins get one reminder, and the chat card is posted again
+  with a fresh action token. The requester may add an optional note when
+  submitting; DBAs see it with the request.
+- **Sensitive-filter badge.** When a request filters (`WHERE`, `JOIN`, `HAVING`,
+  `GROUP BY`, `ORDER BY`) by a column that the team masks with a column rule, the
+  approval screen and the request detail show a badge with the column names. A
+  masked column can still leak a value by inference when the query tests
+  candidates, so look at it before you approve. It shows column names only. It
+  does not resolve column aliases or derived tables, ignores regex and validator
+  rules, and requests submitted before the upgrade carry no badge.
 - **Approve / Reject.** Any team DBA can decide — except on their **own**
   requests: self-approval is blocked. Admins may override that block, and the
   override is flagged in the audit log. Rejection requires a written reason.
-  Deciding from chat follows the same rules, and each Approve / Reject control
+  An override needs a **written reason** (up to 1000 characters) on every
+  channel; it is stored in the audit log. Deciding from chat follows the same
+  rules, and each Approve / Reject control
   there carries a **single-use token** bound to that one request and valid for
   24 hours, so a decision taken in chat can only answer a message QueryProxy
   actually posted, and only once. The resolved approver must also be a
@@ -52,7 +78,17 @@ pending ──▶ approved ──▶ queued ──▶ running ──▶ complete
   stream through a database cursor into a result file, with
   [masking](Data-masking) applied to every row before it is written.
   Writes report affected row counts; multi-statement requests run atomically
-  and roll back entirely if any statement fails.
+  and roll back entirely if any statement fails. Reads run in a read-only session
+  on the target database with a statement and a lock timeout (see
+  [Configuration](Configuration#read-credentials-and-timeouts)). At most
+  `QUERYPROXY_CONNECTION_SLOTS` requests (default `2`) run on one connection at a
+  time; the others stay `queued` until a slot frees up.
+- **Stop.** The requester, the team's DBAs and administrators can press **Stop
+  query** on a `running` request whose database session is known (not on SQLite).
+  The database cancels the statement and rolls back what it can; changes that
+  were already committed stay. The request becomes `cancelled` and the audit log
+  records `execution.cancelled`. SQL Server needs extra privileges for this; see
+  [Configuration](Configuration#privileges-for-stop-query).
 - **Results.** The requester (and the team's DBAs) can browse results
   page-by-page or download them as CSV. Auditors see request metadata, history
   and approval traces — not the result data itself. Result files are pruned
@@ -62,17 +98,21 @@ pending ──▶ approved ──▶ queued ──▶ running ──▶ complete
 
 Requesters are notified when their request is decided and when execution
 finishes; DBAs are notified of new submissions. Notifications appear in the
-portal's bell menu. Submission and decision notifications also go to your chat
-channel when configured; the "execution finished" notification reaches the
-requester in the portal only.
+portal's bell menu. New submissions and decisions are also announced in your chat
+channel when it is configured; the execution-finished notification goes to the
+requester in the portal only, not to Slack or Teams.
 
 ## The audit trail
 
 Every step above writes an audit entry: submission, decision (with channel and
 override flag), execution start/finish (with duration and affected rows),
 result downloads, plus logins, grants and configuration changes. Audit rows are
-immutable — the model layer refuses updates and deletes. Auditors can filter
-the trail and export it as CSV.
+immutable — the model layer and database triggers refuse updates and deletes, and
+the records form a hash chain that `php artisan audit:verify` checks. Auditors
+can filter the trail and export it as CSV. The audit screen and the CSV show the
+SQL with literals redacted (`sql_redacted`), never the raw statement. Events can
+also be exported to a SIEM: see
+[Audit chain and SIEM export](Audit-chain-and-SIEM-export).
 
 Entries record the client IP as QueryProxy sees it. Behind a reverse proxy that
 is the proxy's own address unless you list it in `TRUSTED_PROXIES` — see

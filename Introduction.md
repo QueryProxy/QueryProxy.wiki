@@ -14,15 +14,38 @@ Instead of sharing passwords or opening ad-hoc tunnels, your team follows one fl
    straight from Slack / Teams. Nobody can approve their own request.
 4. **Execute** — a queue worker runs the query asynchronously, streams the
    result row-by-row, masks PII before it touches disk, and records every step
-   in an immutable audit log.
+   in a tamper-evident audit log.
+
+## How it works
+
+The same flow as a diagram. Every arrow is an audited step; the queue and the
+worker are what run approved queries, so the worker is not optional.
+
+```text
+Developer ──▶ Query Studio ──▶ SQL guards (AST) ──▶ pending request
+                                                        │
+                       Slack / Teams ◀── notification ──┤
+                            │                           │
+                            ▼                           ▼
+                     Approve / Reject ──────▶ queue ──▶ worker
+                     (HMAC-verified)                    │ cursor streaming
+                                                        ▼
+                                        masked NDJSON result on storage disk
+                                                        │
+                              viewer / CSV download ◀───┘   (all steps audited)
+```
 
 ## What you get
 
 - **Teams & roles** — Admin, DBA, Developer and Auditor roles; connections,
   requests and audit trails are isolated per team.
-- **Connection vault** — PostgreSQL, MySQL, MariaDB, SQL Server and SQLite
-  targets with AES-256-encrypted credentials.
-- **SQL guards** — enforced by parsing, not pattern-matching.
+- **Connection vault** — [PostgreSQL](https://queryproxy.com/postgresql-access-control/),
+  [MySQL and MariaDB](https://queryproxy.com/mysql-mariadb-access-control/),
+  [SQL Server](https://queryproxy.com/sql-server-access-control/) and SQLite targets with
+  AES-256-encrypted credentials.
+- **SQL guards** — enforced by parsing, not pattern-matching. The idea behind
+  them is explained in [database access control](https://queryproxy.com/what-is-database-access-control/);
+  [how it compares](https://queryproxy.com/compare/) to other tools is covered separately.
 - **ChatOps approvals** — interactive Slack buttons and a Teams action endpoint,
   both verified with timestamped, replay-protected HMAC-SHA256 signatures and a
   single-use action token per request; the signing secret can only be set by a
@@ -31,7 +54,7 @@ Instead of sharing passwords or opening ad-hoc tunnels, your team follows one fl
   while results are written.
 - **Two-factor authentication** — optional TOTP with recovery codes, an
   instance-wide requirement you can enforce per role, and single-use codes.
-- **Immutable audit log** — who asked, who approved, what ran, what it touched.
+- **Tamper-evident audit log** — who asked, who approved, what ran, what it touched.
 
 ## Architecture at a glance
 

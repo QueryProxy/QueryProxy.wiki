@@ -20,7 +20,7 @@ verified.
    administrator**. Both are stored encrypted. An integration cannot be saved
    without a secret, so the first save is an administrator's. The webhook URL
    must be `https://` and its host must be on the allowlist (`hooks.slack.com`,
-   `*.webhook.office.com` and `*.logic.azure.com` by default; the list is shared
+   `*.webhook.office.com`, `*.logic.azure.com` and `*.powerplatform.com` by default; the list is shared
    across chat providers; extend it with `QUERYPROXY_CHAT_WEBHOOK_ALLOWED_HOSTS`).
 5. As a system administrator, open **Teams & Users → Manage users** and fill
    each reviewer's **Slack member ID** (e.g.
@@ -47,14 +47,23 @@ off, with everything else kept.
 ## What it looks like
 
 When a request is submitted, QueryProxy posts a message with the requester,
-the connection, a SQL preview (cut at 400 characters; turn it off with
-`QUERYPROXY_CHAT_INCLUDE_SQL=false`) and three actions: **Approve**, **Reject** and
+the connection, a SQL preview (cut at 400 characters; string and number
+literals show as `?` by default, and `QUERYPROXY_CHAT_INCLUDE_SQL` switches the
+preview to `full` or `none`) and three actions: **Approve**, **Reject** and
 **Open in QueryProxy**. After a decision the message is updated in place —
 buttons disappear and the outcome is shown, so a request can't be decided twice
 from a stale message.
 
 Rejections from Slack record the generic reason "Rejected via Slack by
 &lt;name&gt;". For a written justification, reject from the web UI.
+
+An **Approve** press that would be an admin **override** (the approver is not a
+DBA of the team, or decides their own request) is not applied. Every override
+needs a written reason, so Slack answers with a link to the web form where you
+enter it; the action token is not spent. A request that stays `pending` for
+`QUERYPROXY_PENDING_REMIND_AFTER` hours (default `4`) gets one reminder with a
+fresh message, and a button of an earlier message that has expired answers with
+a pointer to the newer one.
 
 > [!WARNING]
 > **Breaking change — buttons in messages posted before this version no longer
@@ -78,10 +87,12 @@ Every callback from Slack is verified before anything happens:
   decision or replay a captured one. The token is burned only once the decision is
   actually recorded, so a click turned away by authorization does not use it up.
 - **Identity** — the clicking Slack user must be mapped to a QueryProxy user
-  with the DBA role in the request's team, and must belong to the integration's
-  team. Unmapped or unauthorized users get a private error message and nothing
-  changes.
-- **Rules** — self-approval is blocked in Slack exactly as on the web.
+  who belongs to the integration's team and holds the DBA role there — or is a
+  system admin. Unmapped or unauthorized users get a private error message and
+  nothing changes.
+- **Rules** — self-approval is blocked in Slack exactly as on the web. As on the
+  web, an admin may override the DBA-role rule and the self-approval block, and
+  an admin's approval that does so is flagged in the audit log.
 
 A forged or stale callback returns `401` and changes no state. The webhook
 endpoint is also rate-limited.

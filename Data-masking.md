@@ -25,7 +25,7 @@ the same **mask-on-write** principle as result data:
 3. **Column rules, fail-closed.** If the message names a column that a column
    rule covers, every literal value in it (quoted values, `Duplicate entry '…'`,
    `Key (…)=(…)`) is masked with the strongest strategy among the matching
-   column rules (`full`, then `hash`, then `partial`). If the quotes in such a
+   column rules (`full`, then `hmac`, then `hash`, then `partial`). If the quotes in such a
    message do not balance (a stray apostrophe, as in MySQL's `doesn't exist`,
    would shift the pairing), the whole message becomes `*****`. PostgreSQL's
    `Failing row contains (…)` does not name a column, so when the connection has
@@ -41,6 +41,7 @@ application log only.** The queue job's own failure handler (`failed()`) uses
 the same path, so a failure outside the normal execution path no longer stores
 raw text, and the requester is notified and the failure audited exactly once.
 
+> [!NOTE]
 > **What this does not cover.** A bare, unquoted value in a message (for example
 > `value 42`) is caught only by a regex rule, not by a column rule. The error
 > carries the SQL as written: string literals are quoted, numbers are not
@@ -82,12 +83,22 @@ unchanged and reported, and the command exits with an error.
 | :-- | :-- | :-- |
 | **Column** | The column's name (case-insensitive wildcards; `\|` separates alternatives) | `*email*`, `*password*\|*secret*\|*token*\|*api_key*` |
 | **Regex** | The cell's content (PCRE, with delimiters) | `/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/` |
+| **Validator** | The cell's content, accepted only when a checksum holds | `tckn`, `vkn`, `iban_tr`, `luhn` |
 
 Column rules win over content rules for the same value. Both kinds apply to
 **every scalar value**, not only to strings: PDO hands back native integers for
 `BIGINT` and `DECIMAL` columns, so a card number or a national id stored as a
 number is matched by content rules exactly as a text one is. A value no rule
 matches is returned untouched, with its original type.
+
+A **validator** rule finds candidate values in the cell and masks only the ones
+that pass the validator's checksum, so a random number is not masked just
+because it has the right length. The validators are `tckn` (Turkish national
+id), `vkn` (Turkish tax number), `iban_tr` (Turkish IBAN) and `luhn` (payment
+card numbers). An unknown validator or a failing pattern masks the value (fail
+closed). A digit run that is glued to a letter or an underscore
+(`TC10000000146`) is not taken as a candidate by a content rule; a column rule
+on the column name still catches it.
 
 Each rule is either **team-wide** or pinned to a single connection, and can be
 toggled on/off without deleting it.
@@ -98,11 +109,36 @@ toggled on/off without deleting it.
 | :-- | :-- | :-- |
 | `full` | The whole value replaced | `*****` |
 | `partial` | First and last character kept, at most 8 stars between | `a***@***.com`, `5********2` |
-| `hash` | Deterministic SHA-256 prefix | `sha256:9f86d081884c` |
+| `hmac` | Keyed pseudonym, stable inside the team | `hmac:3f1a9c0d7b2e4a65` |
+| `hash` | Deterministic SHA-256 prefix (deprecated) | `sha256:9f86d081884c` |
 
 `partial` keeps emails readable (first letter + TLD); values of three
-characters or fewer become `***`. `hash` lets analysts join/count on a column
-without seeing values.
+characters or fewer become `***`. `hmac` lets analysts join and count on a
+column without seeing values: it is the first 16 hex characters of an
+HMAC-SHA256 of the value, computed with a secret key that each team has (stored
+encrypted, created with the team, never shown). Without the key the pseudonym
+cannot be recomputed, which is the difference from `hash`: an unkeyed hash of a
+phone number or national id can be reversed by trying every possible value.
+`hash` stays selectable but is marked **deprecated**; prefer `hmac`. If a team
+has no key, `hmac` falls back to `*****`.
+
+`hmac` is **pseudonymisation inside the team, not anonymisation.** Values with
+few possibilities (national ids, phone numbers) can still be recovered by
+someone who can push candidate values through the same rule, for example in the
+masking playground or in an approved query that returns candidates. Pseudonyms
+are not comparable between teams.
+
+### Rotating the masking key
+
+```bash
+php artisan queryproxy:masking:rotate-key <team id or slug>
+```
+
+The command asks for confirmation (use `--force` in scripts), writes a new key and
+records `masking_key.rotated` in the audit log; the key itself is never logged
+or printed. After a rotation, `hmac:` values in old and new results no longer
+match each other. The strongest strategy wins when several rules match one
+value: `full`, then `hmac`, then `hash`, then `partial`.
 
 ## Default rule set
 
@@ -111,9 +147,9 @@ card columns (`partial`), secret/token/password/api_key columns (`full`), plus
 content regexes for:
 
 - email addresses (`partial`),
-- credit card numbers (`partial`), narrowed to real issuer identification
-  ranges so they no longer fire on 13-digit epoch timestamps, snowflake ids or
-  order numbers,
+- credit card numbers (`partial`) through a **Luhn validator** rule, so
+  13-digit epoch timestamps, snowflake ids and order numbers that fail the
+  checksum are left alone,
 - vendor API keys and tokens with a fixed prefix — `sk-`, `xox…`, `ghp_` and
   friends, `glpat-`, `AKIA`/`ASIA`, `AIza` (`full`),
 - JSON Web Tokens (`full`),
@@ -126,7 +162,26 @@ The content rules for secrets exist because a column rule only ever sees the
 slipped past even the strictest `*api_key*` pattern. Matching on the value
 catches the aliased secret anyway.
 
-Defaults are idempotent — adding them twice creates nothing new.
+Defaults are idempotent — adding them twice creates nothing new. A team that
+already has the older card-number regex keeps it; the Luhn rule is added next to
+it (masking twice is harmless), and you can delete the old rule.
+
+### Turkey rules
+
+**Add TR rules** (DBA, on the Masking page; audited as
+`masking_rule.tr_rules_added`) adds a pack for Turkish data:
+
+- column rules: `*tckn*|*tc_kimlik*|*national_id*`, `*iban*` and `*vkn*|*tax_no*`
+  (`hmac`), and `*plate*` (`partial`);
+- validator rules: `tckn` and `iban_tr` (`hmac`);
+- regex rules for Turkish mobile numbers, E.164 numbers and licence plates.
+
+The `vkn` content validator comes **disabled**: about one in ten random ten-digit
+numbers passes the tax-number checksum, so it would mask epoch values and ids.
+The `*vkn*` column rule is on. Enable the validator only if you accept that.
+Known gaps: a ten-digit number starting with 5 and written without separators can
+match the mobile-number pattern, and an eleven-digit run inside an `hmac:` token
+can occasionally be masked again.
 
 > [!IMPORTANT]
 > **New teams start with the default rules; existing teams do not get them
@@ -156,8 +211,8 @@ Defaults are idempotent — adding them twice creates nothing new.
 
 The **playground** at the bottom of the Masking page previews your enabled
 rules: enter a column name and a sample value, see exactly what a result would
-show. The playground is not filtered by connection, so it applies every enabled
-rule of the team. Invalid regex patterns are rejected at save time, and patterns that risk
+show. The preview applies all of the team's enabled rules; it is not filtered by
+connection. Invalid regex patterns are rejected at save time, and patterns that risk
 catastrophic backtracking (ReDoS) are rejected too — a broken or runaway pattern
 can never silently match nothing in production.
 

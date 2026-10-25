@@ -1,7 +1,8 @@
-> [!IMPORTANT]
-> The documentation has moved to **<https://queryproxy.com/docs>**
-> (Turkish: **<https://queryproxy.com/tr/docs/>**). This wiki is no longer
-> updated; the website is the only maintained copy.
+> [!NOTE]
+> This wiki is kept up to date together with the documentation site at
+> **<https://queryproxy.com/docs>** (Turkish: **<https://queryproxy.com/tr/docs/>**).
+> The pages here follow the site's English pages for the current release; the
+> site is the primary copy and the one that also has the Turkish translation.
 
 QueryProxy is a **self-hosted database access control and query approval portal**.
 It sits between your team and your databases so that developers can work with
@@ -21,8 +22,15 @@ production data without ever holding production credentials.
 - [Slack integration](Slack-integration)
 - [Microsoft Teams integration](Microsoft-Teams-integration)
 - [Data masking](Data-masking)
+- [Production hardening](Production-hardening)
+- [Troubleshooting](Troubleshooting)
+- [Backup and restore](Backup-and-restore)
+- [Upgrading and rolling back](Upgrading-and-rolling-back)
+- [Monitoring](Monitoring)
+- [Audit chain and SIEM export](Audit-chain-and-SIEM-export)
 
 ### Reference
 
 - [Configuration](Configuration)
 - [SQL guards](SQL-guards)
+- [Threat model](Threat-model)

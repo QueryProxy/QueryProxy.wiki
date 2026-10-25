@@ -8,7 +8,10 @@ set; this page explains the ones you'll actually change.
 | :-- | :-- | :-- |
 | `QUERYPROXY_SELECT_DEFAULT_LIMIT` | `1000` | `LIMIT` injected into SELECTs that have none |
 | `QUERYPROXY_SELECT_HARD_LIMIT` | `10000` | Larger LIMITs are clamped down to this |
-| `QUERYPROXY_EXECUTION_TIMEOUT` | `300` | Max seconds a single request may run on the worker |
+| `QUERYPROXY_EXECUTION_TIMEOUT` | `300` | Max seconds a single request may run on the worker. A whole number of seconds greater than zero; anything else (text, empty, `0`, negative, decimal, a value with a unit) falls back to `300`. The upper limit is `86400` seconds (24 hours): a valid value above it is not an error, it is clamped to `86400`. The Docker entrypoint prints an `[entrypoint]` warning when it clamps the value. The database-side statement timeout is derived from it (the execution timeout minus 5 seconds, at least 1), so the database stops before the job does; see [Read credentials and timeouts](#read-credentials-and-timeouts) |
+| `QUERYPROXY_LOCK_TIMEOUT` | `5` | Seconds a statement waits for a lock on the target database before the database gives up. Digits only, 1 to 3600. A larger value is clamped to `3600`; anything else (text, empty, `0`) falls back to `5` |
+| `QUERYPROXY_CONNECTION_SLOTS` | `2` | How many requests may run on one target connection at the same time. The rest stay `queued` and start when a slot frees up; `0` switches the limit off |
+| `QUERYPROXY_CONNECTION_SLOT_RETRY_DELAY` | `5` | Seconds before a request that found every slot busy tries again |
 | `QUERYPROXY_RESULT_DISK` | `local` | Laravel filesystem disk for result files (`s3` supported); a publicly visible disk is refused |
 | `QUERYPROXY_RESULT_TTL_DAYS` | `30` | Days before `results:prune` deletes stored results |
 | `QUERYPROXY_SEED_DEMO` | `false` | Docker only: seed the demo team on first boot (one random password, printed once in the logs; refused under `APP_ENV=production` unless `QUERYPROXY_SEED_DEMO_FORCE=true`) |
@@ -17,10 +20,15 @@ set; this page explains the ones you'll actually change.
 | `QUERYPROXY_RUN_WORKER` | `true` | Docker only: run the queue worker inside the container; set `false` when the worker runs in its own container |
 | `QUERYPROXY_RUN_SCHEDULER` | `true` | Docker only: run the scheduler (`schedule:work`) inside the container |
 | `QUERYPROXY_WORKER_PROCESSES` | `1` | Docker only: number of queue worker processes |
+| `QUERYPROXY_WORKER_TIMEOUT` | execution timeout + 10 | Worker `--timeout`, derived by the Docker entrypoint from `QUERYPROXY_EXECUTION_TIMEOUT` (the same applies in a separate worker container). It cannot be overridden: the entrypoint recomputes it on every start and ignores a value you pass. Change the execution timeout instead. Outside Docker, set `--timeout` on `queue:work` yourself |
 | `QUERYPROXY_KEY_FILE` | `/var/www/html/storage/app/.app_key` | Docker only: where the generated `APP_KEY` is persisted when `APP_KEY` itself is not set. When the variable is unset and a key file already exists at the legacy path `/var/www/html/database/.app_key`, the entrypoint keeps using that file |
 | `QUERYPROXY_REQUIRE_2FA` | `none` | Enforce TOTP two-factor auth: `none`, `admins`, `dba` (admins plus anyone with a DBA role) or `all` |
-| `QUERYPROXY_CHAT_WEBHOOK_ALLOWED_HOSTS` | — | Extra allowed hosts for outbound chat webhooks, comma-separated, `*` wildcards allowed (SSRF guard; `hooks.slack.com`, `*.webhook.office.com` and `*.logic.azure.com` are allowed by default) |
-| `QUERYPROXY_CHAT_INCLUDE_SQL` | `true` | Embed a SQL preview in chat notifications |
+| `QUERYPROXY_CHAT_WEBHOOK_ALLOWED_HOSTS` | — | Extra allowed hosts for outbound chat webhooks, comma-separated, `*` wildcards allowed (SSRF guard; `hooks.slack.com`, `*.webhook.office.com`, `*.logic.azure.com` and `*.powerplatform.com` are allowed by default) |
+| `QUERYPROXY_CHAT_INCLUDE_SQL` | `literals_redacted` | SQL preview in chat notifications: `literals_redacted` (string and number literals replaced by `?`), `full` (as submitted) or `none`. The old booleans work: `true` is `full`, `false` is `none` |
+| `QUERYPROXY_PENDING_REMIND_AFTER` | `4` | Hours a request may stay `pending` before one reminder goes to the team's DBAs and admins, in the portal and in chat. `0` turns the reminder off; requests never expire either way |
+| `QUERYPROXY_METRICS_TOKEN` | — | Bearer token for `GET /metrics`, 24 or more random characters. `/metrics` answers `404` until this or the allowlist is set. See [Monitoring](Monitoring) |
+| `QUERYPROXY_METRICS_ALLOWED_IPS` | — | Comma-separated addresses or CIDR ranges that may scrape `/metrics` without a token (follows the `TRUSTED_PROXIES` rules) |
+| `QUERYPROXY_SIEM_SINKS` | — | Audit export sinks to turn on: `stdout`, `syslog`, `webhook`. The `QUERYPROXY_SIEM_*` settings are listed in [Audit chain and SIEM export](Audit-chain-and-SIEM-export) |
 | `QUERYPROXY_CONNECTION_HOST_DENYLIST` | — | Extra hosts blocked as connection targets (comma-separated) |
 | `QUERYPROXY_SQLITE_ALLOWED_DIR` | — | Restrict SQLite connection files to this directory. Files inside the application directory (where QueryProxy's default SQLite database lives) are always rejected, whether or not this is set |
 | `QUERYPROXY_EXTRA_UNTRUSTED_LANGUAGES` | — | Extra procedural languages the guard refuses in `CREATE EXTENSION` (comma-separated); extends the built-in list. `DO`, `CREATE FUNCTION` and `CREATE PROCEDURE` accept only `plpgsql` and `sql` regardless |
@@ -71,6 +79,118 @@ changed connection configuration); keeping the flags out of the server and
 connection-user defaults is still sensible, but on its own it will not clear
 it. Submitting a `SET` that changes `sql_mode` is refused on every
 driver (see [SQL guards](SQL-guards)).
+
+## Read credentials and timeouts
+
+A read request runs in a read-only session on the target database, with a
+statement timeout and a lock timeout that QueryProxy sets. What that means per
+driver:
+
+| Driver | Read-only session | Statement timeout | Lock timeout |
+| :-- | :-- | :-- | :-- |
+| PostgreSQL | `SET TRANSACTION READ ONLY` | `statement_timeout` (and `idle_in_transaction_session_timeout`) | `lock_timeout` |
+| MySQL | `SET SESSION TRANSACTION READ ONLY` | `MAX_EXECUTION_TIME`, **SELECT only** | `innodb_lock_wait_timeout` |
+| MariaDB | `SET SESSION TRANSACTION READ ONLY` | `max_statement_time` | `innodb_lock_wait_timeout` |
+| SQL Server | **none** (the engine has no read-only session) | PDO query timeout | `SET LOCK_TIMEOUT` |
+| SQLite | `PRAGMA query_only` | none | busy timeout |
+
+The statement timeout is `QUERYPROXY_EXECUTION_TIMEOUT` minus 5 seconds (at
+least 1), and the lock timeout is `QUERYPROXY_LOCK_TIMEOUT`. Writes get the same
+limits. On MySQL the statement timeout does not apply to writes, so a long write
+there is not cut by the database; the job ends at the execution timeout and the
+write may still run on the server. **Stop query** cancels it earlier.
+
+MySQL and MariaDB set the read-only mode for the whole session, so a statement
+that commits implicitly cannot slip out of it. On PostgreSQL, `SELECT … FOR
+UPDATE` and `FOR SHARE` are refused inside a read request.
+
+A connection can carry an optional **read username and password** (encrypted
+like the main credentials). Reads use them; writes never do. The connection test
+tries both, and a failure of the read credentials starts with "Read
+credentials:". Give the read user `SELECT` privileges only. On **SQL Server this
+is the only database-side protection for reads**, because the engine has no
+read-only session; `ApplicationIntent=ReadOnly` does not protect against writes.
+SQLite connections do not store a read identity.
+
+## TLS to target databases
+
+Each network connection has a TLS setting in the connection form. New
+connections default to required TLS: they fail instead of falling back to plain
+text.
+
+| Driver | Options | New connection |
+| :-- | :-- | :-- |
+| PostgreSQL | `require`, `verify-ca`, `verify-full`, `prefer`, `disable` | `require` (encrypted, server not verified). `verify-ca` and `verify-full` use the CA you paste |
+| MySQL, MariaDB | `required` or left to the driver default; "Verify the server certificate" | `required`, server certificate not verified |
+| SQL Server | `required` or left to the driver default; "Trust the server certificate" | `Encrypt=true`, `TrustServerCertificate=false` |
+| SQLite | none | none |
+
+For PostgreSQL, MySQL and MariaDB you can paste a CA certificate, a client
+certificate and a client key as PEM. They are stored encrypted, written at run
+time to `storage/app/tls/<connection id>/` (directory mode 0700, files 0600) and
+removed with the connection. The form never sends them back to the browser, and
+the client key must not be password protected. The SQL Server form has no PEM
+fields.
+
+`require` and `required` without verification encrypt the traffic but do not
+prove who answers, so they do not stop a man in the middle. Turn verification on
+where the network is not fully yours.
+
+Connections that exist from before v0.3.0 keep their old behaviour and are
+marked "TLS not enforced" (PostgreSQL, `sslmode=prefer`) or "TLS: driver
+default" in the list; `queryproxy:doctor` names them. SQL Server requires the
+`pdo_sqlsrv` extension for required TLS: without it Laravel would silently fall
+back to a connection that ignores the encryption setting, so QueryProxy refuses
+to connect. With `Encrypt=true`, refusing a server that offers no encryption is
+the ODBC driver's documented behaviour; QueryProxy's tests cannot simulate such
+a server.
+
+## Secrets from files
+
+Docker and Kubernetes secrets arrive as files. For each variable below, set the
+same name with a `_FILE` suffix instead, and the entrypoint (and the
+application) read the value from that file:
+
+| Variable | File variable |
+| :-- | :-- |
+| `APP_KEY` | `APP_KEY_FILE` |
+| `APP_PREVIOUS_KEYS` | `APP_PREVIOUS_KEYS_FILE` |
+| `DB_PASSWORD` | `DB_PASSWORD_FILE` |
+| `MAIL_PASSWORD` | `MAIL_PASSWORD_FILE` |
+| `REDIS_PASSWORD` | `REDIS_PASSWORD_FILE` |
+| `SLACK_BOT_USER_OAUTH_TOKEN` | `SLACK_BOT_USER_OAUTH_TOKEN_FILE` |
+| `QUERYPROXY_ADMIN_PASSWORD` | `QUERYPROXY_ADMIN_PASSWORD_FILE` |
+| `QUERYPROXY_METRICS_TOKEN` | `QUERYPROXY_METRICS_TOKEN_FILE` |
+| `QUERYPROXY_SIEM_WEBHOOK_SECRET` | `QUERYPROXY_SIEM_WEBHOOK_SECRET_FILE` |
+
+```yaml
+services:
+  app:
+    environment:
+      APP_KEY_FILE: /run/secrets/queryproxy_app_key
+      DB_PASSWORD_FILE: /run/secrets/queryproxy_db_password
+      QUERYPROXY_METRICS_TOKEN_FILE: /run/secrets/queryproxy_metrics_token
+    secrets: [queryproxy_app_key, queryproxy_db_password, queryproxy_metrics_token]
+```
+
+In Kubernetes, point the `_FILE` variable at the path where a `Secret` volume is
+mounted.
+
+- Setting both `X` and `X_FILE` is an error and the container does not start. A
+  plain variable set to `null`, `(null)` or `(empty)` counts as unset.
+- The file must exist, be readable and not be empty. Trailing line breaks are
+  removed; everything else is kept.
+- Error messages name the variable and the path, never the value.
+- `php artisan config:cache` (the image runs it on every start) writes the
+  resolved values, secrets included, in plain text to
+  `bootstrap/cache/config.php`. A secret that came from a file therefore also
+  lives in that cache file.
+- Slack and Teams signing secrets and webhook URLs are not environment
+  variables; they are stored encrypted in the application database.
+
+`php artisan queryproxy:doctor` reports which secrets are read from files
+(`secret_files`) and fails when one cannot be read. See
+[Troubleshooting](Troubleshooting).
 
 ## Application key and HTTPS
 
@@ -203,6 +323,28 @@ instead.
 
 The default Docker image ships `pdo_pgsql`, `pdo_mysql` and `pdo_sqlite`. To
 proxy Microsoft SQL Server databases, extend the Dockerfile with Microsoft's
-ODBC driver and the `sqlsrv` / `pdo_sqlsrv` PECL extensions (see
-[SQL Server targets](https://queryproxy.com/docs/configuration/#sql-server-targets)
-on the site docs).
+ODBC driver and the `sqlsrv` / `pdo_sqlsrv` PECL extensions, then build and run
+your own image in place of `queryproxy/queryproxy`. The extensions have to be
+present in the PHP build that runs both the web process and the queue worker,
+because approved queries execute on the worker.
+
+### Privileges for Stop query
+
+**Stop query** cancels the running statement from a second connection. It
+needs no extra privilege on PostgreSQL, MySQL and MariaDB beyond what the
+connection's user has (`pg_signal_backend` or `CONNECTION_ADMIN` suffice for
+other users' sessions). On SQL Server the connection's login needs:
+
+- `VIEW SERVER STATE`: without it `sys.dm_exec_sessions` shows only the caller's
+  own session, the run cannot be found, and the request is marked `cancelled`
+  without signalling the server (a warning appears and the statement ends at its
+  timeout).
+- `ALTER ANY CONNECTION`: `KILL <spid>` needs it.
+
+On SQL Server, Stop ends the **session**, so an open transaction rolls back on
+the server; on the other drivers only the statement is cancelled. The button is
+not shown for SQLite.
+
+After a statement has started, QueryProxy does not reconnect on a network drop;
+the run fails instead of continuing on a new session.
+

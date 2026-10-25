@@ -25,7 +25,8 @@ The check evaluates literals (numbers, plain strings, `TRUE`, `FALSE`,
 parentheses. An operand it cannot evaluate (a column, a function) is never
 counted as true: the detection is static and best-effort. A `WHERE` clause nested too deeply or too large to evaluate is
 rejected too (`… with a WHERE clause too complex to verify is not allowed`).
-There is no override, so a full-table write can never happen by accident.
+There is no override for this rule. Because the detection is static, it stops
+the common mistakes; it does not prove that a write touches only a few rows.
 
 The rule also applies to the statement inside `EXPLAIN ANALYZE` and MariaDB
 `ANALYZE`, inside CTE bodies, T-SQL batches and dynamic SQL. PostgreSQL `DO`
@@ -106,7 +107,8 @@ whatever the role:
   form is caught; a column or alias with the same name is not blocked.
 - PostgreSQL functions that run SQL handed to them as a string, which the guard
   cannot read: `query_to_xml`, `query_to_xmlschema`, `query_to_xml_and_xmlschema`,
-  `xpath_table`, `ts_stat`, `ts_rewrite`, `crosstab*` and `connectby`.
+  `xpath_table`, `ts_stat`, `ts_rewrite`, `crosstab*` and
+  `connectby`.
 
 These checks run against a **comment-normalized** form of the statement, so
 tricks like `DROP/**/DATABASE` or a leading `/* … */` comment cannot smuggle a
@@ -168,18 +170,20 @@ file path, load code into the server process or switch a protection off.
   `plugin_load`, `plugin_load_add`, `secure_file_priv`, `local_infile`. Only the
   persistent scopes are judged — `GLOBAL`, `PERSIST` and `PERSIST_ONLY`, in both
   the keyword form (`SET GLOBAL x = …`) and the variable form
-  (`SET @@GLOBAL.x = …`). A `SESSION` write is never guarded, and `@name` is a
-  user variable, never a server setting. `SET STATEMENT … FOR <statement>`
-  (MariaDB) is judged twice: its assignments by the rule above, and the
-  statement after `FOR` as if it had been submitted on its own.
+  (`SET @@GLOBAL.x = …`). A `SESSION` write is not guarded, except `sql_mode`
+  and the read-only switch (see below), and `@name` is a user variable, never
+  a server setting.
+  `SET STATEMENT … FOR <statement>` (MariaDB) is judged twice: its assignments
+  by the rule above, and the statement after `FOR` as if it had been submitted
+  on its own.
 - *PostgreSQL:* `session_preload_libraries`, `local_preload_libraries`,
   `dynamic_library_path`, `default_transaction_read_only`,
   `transaction_read_only`, `session_replication_role`,
   `allow_system_table_mods`, `lo_compat_privileges`, `zero_damaged_pages`,
-  `ignore_checksum_failure`. These are refused in **every** scope — `SET x`,
-  `SET LOCAL x`, `SET SESSION x`, `SET x TO …` — because a session-level change
-  is exactly what they are abused for. The same applies when the target
-  database is unknown.
+  `ignore_checksum_failure`, `role`, `session_authorization`. These are refused
+  in **every** scope — `SET x`, `SET LOCAL x`, `SET SESSION x`,
+  `SET x TO …` — because a session-level change is exactly what they are
+  abused for. The same applies when the target database is unknown.
 - *Every driver:* `set_config('<name>', …)` is refused for any listed name,
   with either value of the third argument.
 - *Every driver, every scope:* `sql_mode`. `NO_BACKSLASH_ESCAPES` and
@@ -199,6 +203,59 @@ These two lists can be **extended** for your installation with
 pragma lists have their own `QUERYPROXY_EXTRA_*` settings. See
 [Configuration](Configuration). They can only add: the built-in entries
 are the floor, and configuration cannot shorten them.
+
+### Identity, catalog and read-only protections
+
+A session that can change who it is, rewrite the server's own tables or lift
+its read-only state can undo every other rule here. These are refused in every
+position the guard reads SQL: top-level, inside `DO` and routine bodies,
+`PREPARE` and `EXECUTE IMMEDIATE` text, CTE bodies, `EXPLAIN ANALYZE`, MariaDB
+`ANALYZE` and `SET STATEMENT … FOR`. [Known limits](#known-limits) lists the
+statements this does not cover. The last item below is the exception: it is
+checked when the request runs, not when it is submitted.
+
+- **Role and user switches.** `SET [SESSION|LOCAL] ROLE`, `RESET ROLE`,
+  `SET … SESSION AUTHORIZATION`, `RESET SESSION AUTHORIZATION` (quoted names
+  such as `RESET "role"` included), MySQL and MariaDB `SET ROLE` /
+  `SET DEFAULT ROLE`, and `set_config('role', …)` /
+  `set_config('session_authorization', …)`. `role` and `session_authorization`
+  are on the built-in list of guarded settings.
+- **`ALTER SYSTEM`** on PostgreSQL, whatever it sets.
+- **Writes to the system catalog.** `INSERT`, `UPDATE`, `DELETE` and `MERGE`
+  against `pg_catalog`, `pg_toast` and `pg_…` tables on PostgreSQL; the same
+  statements and `REPLACE` against the `mysql` schema on MySQL and MariaDB.
+  Qualified and quoted spellings are covered. The rule judges the write
+  target, so `UPDATE t SET … FROM pg_proc` and `INSERT INTO t SELECT … FROM
+  pg_proc` pass. On MySQL and MariaDB a multi-table `UPDATE` / `DELETE` that
+  only reads a `mysql.*` table is refused as well, because the guard cannot
+  tell which table is written. Reading the catalog (`SELECT * FROM pg_proc`,
+  `SELECT rolname FROM pg_roles`) is unaffected. On MySQL and MariaDB
+  `USE mysql` is refused too (also inside `PREPARE`, `EXECUTE IMMEDIATE` and
+  `SET STATEMENT … FOR`), so that a name without a schema cannot be resolved
+  against the catalog.
+- **`READ WRITE`** in `SET TRANSACTION`, `SET SESSION CHARACTERISTICS`,
+  `BEGIN` and `START TRANSACTION`. `READ ONLY` passes.
+- **The MySQL / MariaDB read-only switch.** Writing `transaction_read_only` or
+  `tx_read_only` is refused in every scope and spelling (`SESSION`, `GLOBAL`,
+  `@@`, `@@session.`, backtick, inside a list, `SET STATEMENT`).
+  `transaction_isolation` and `SET TRANSACTION READ ONLY` pass. Some
+  statements are not inspected for it; see [Known limits](#known-limits).
+- **PostgreSQL `ALTER DATABASE|ROLE|USER … RESET`** of a guarded setting or
+  `ALL`, and the action of a `CREATE [OR REPLACE] RULE … DO [ALSO|INSTEAD]
+  <action>`, which is judged by the same rules as a statement submitted on its
+  own. A rule whose `DO` action the guard cannot find is refused.
+- **SQL Server impersonation.** `EXECUTE AS`, `EXEC AS`, `SETUSER` and
+  `REVERT`, also inside `EXEC('…')` and `sp_executesql`, and `WITH EXECUTE AS`
+  in object definitions. A column named `execute_as` and the same words inside
+  a string literal are not affected.
+- **A MySQL / MariaDB write on a connection whose default database is
+  `mysql`.** A table name without a schema resolves against the session's
+  default database, so with `mysql` as the default an `UPDATE user SET …` would
+  edit the account table. The executor reads `DATABASE()` on the connection
+  before the first statement of a write and fails the request, without running
+  anything, when it is `mysql`. Point the connection at the application
+  database. A single-statement read and a connection with no default database
+  are not checked.
 
 ### Text the guard reads differently from the server
 
@@ -275,8 +332,11 @@ as an approval-gated write (a `DELETE` / `UPDATE` still needs its `WHERE`).
 **Read** is a plain read. **Not covered** means the guard does nothing about it
 today. Behaviour is verified against the guard's unit tests. For PostgreSQL, the
 verdict and its effect on the server are also checked against a live server
-(the `live-pgsql` test group); MySQL, MariaDB and SQL Server have not been run
-against live servers.
+(the `live-pgsql` test group). The repository's Integration workflow runs
+checks of the read-only session, timeouts, TLS and result streaming against real
+PostgreSQL, MySQL, MariaDB and SQL Server servers. Rows about the database side
+describe what the executor sets; they do not make the guard a boundary on its
+own.
 
 ### PostgreSQL
 
@@ -302,6 +362,15 @@ against live servers.
 | `SET` / `SET LOCAL` / `SET SESSION` of a listed PostgreSQL setting | blocked in every scope |
 | `SET sql_mode`, `set_config('sql_mode', …)` | blocked |
 | `SET work_mem`, `set_config('search_path', …)` and other unlisted settings | classified as write |
+| `ALTER SYSTEM …` | blocked |
+| `SET [SESSION\|LOCAL] ROLE`, `RESET ROLE`, `RESET "role"`, `SET SESSION AUTHORIZATION`, `RESET SESSION AUTHORIZATION`, `set_config('role', …)` | blocked |
+| `INSERT` / `UPDATE` / `DELETE` / `MERGE` on `pg_catalog`, `pg_toast` or a `pg_…` table (also in a CTE, `DO` body, `PREPARE`) | blocked |
+| `SELECT * FROM pg_proc`, `SELECT rolname FROM pg_roles` | read |
+| `UPDATE t SET … FROM pg_proc WHERE …`, `INSERT INTO t SELECT … FROM pg_proc` | classified as write; the write target decides |
+| `SET TRANSACTION READ WRITE`, `SET SESSION CHARACTERISTICS … READ WRITE`, `BEGIN READ WRITE`, `START TRANSACTION READ WRITE` | blocked |
+| `SET TRANSACTION READ ONLY` | passes |
+| `ALTER DATABASE\|ROLE\|USER … RESET <listed setting>` or `RESET ALL` | blocked |
+| `CREATE RULE … DO [ALSO\|INSTEAD] <action>` | the action is judged by the usual rules; a rule whose `DO` cannot be found is blocked |
 | `DELETE FROM t WHERE 1 = 1`, `WHERE true`, `WHERE id = 1 OR 1 = 1` | blocked (always-true `WHERE`) |
 | `DO` block with `DELETE FROM t` and no `WHERE` | classified as write; exempt from the `WHERE` rule, decided at approval |
 | `PREPARE n AS <statement>` | classified as write; the statement is judged by its own rules |
@@ -318,11 +387,11 @@ against live servers.
 | Plain `plpgsql` text inside a `DO` / routine body other than the above | scanned as written (**not covered** beyond that) |
 | `#` outside a literal, quoted identifier or comment | blocked |
 | Backslash outside a comment, dollar-quoted body, `E'…'` or well-formed `U&` string | blocked |
-| `SELECT … FOR UPDATE` | read (locks rows) |
+| `SELECT … FOR UPDATE` | read (locks rows); at run time the read-only session refuses it |
 | `DENY` | blocked (`;`-separated or standalone forms) |
-| Read-only transaction on the database side | **not covered** (planned for v0.3.0) |
-| Statement timeout on the database side | **not covered** (planned for v0.3.0) |
-| TLS: the connection uses `sslmode=prefer` | **not covered** (setting planned for v0.3.0) |
+| Read-only session on the database side | covered by the executor, not by the guard: a read runs in `SET TRANSACTION READ ONLY`, and the server refuses a write in it |
+| Statement and lock timeout on the database side | covered by the executor: `statement_timeout` (execution timeout minus 5 seconds), `lock_timeout`, `idle_in_transaction_session_timeout` |
+| TLS | new connections use `sslmode=require`; connections from before v0.3.0 keep `sslmode=prefer` until you edit them |
 
 ### MySQL / MariaDB
 
@@ -340,6 +409,12 @@ against live servers.
 | Versioned `/*!NNNNN … */` comments | the body is inspected under both readings; mixed versions and odd digit counts blocked (see above) |
 | `SET SESSION sql_mode = …`, `SET GLOBAL sql_mode = …`, `SET @@sql_mode = …`, `SET @@SESSION.sql_mode = …` | blocked in every scope |
 | `SELECT @@sql_mode`, `SHOW VARIABLES LIKE 'sql_mode'` | read |
+| `SET [SESSION\|GLOBAL] transaction_read_only = …`, `tx_read_only`, `SET @@session.transaction_read_only = …`, `SET STATEMENT transaction_read_only=0 FOR …` | blocked in every scope |
+| `SET TRANSACTION READ WRITE`, `START TRANSACTION READ WRITE`, `BEGIN READ WRITE` | blocked |
+| `SET ROLE …`, `SET DEFAULT ROLE …` | blocked |
+| `USE mysql` (also inside `PREPARE`, `EXECUTE IMMEDIATE`, `SET STATEMENT … FOR`) | blocked |
+| `INSERT` / `UPDATE` / `DELETE` / `REPLACE` on a `mysql.…` table (a multi-table `UPDATE` / `DELETE` that only reads one is blocked too) | blocked |
+| A write on a connection whose default database is `mysql` | the request fails before the SQL runs; single-statement reads pass |
 | Session `sql_mode` containing `NO_BACKSLASH_ESCAPES` or `ANSI_QUOTES` at execution | the request fails before the SQL runs |
 | MariaDB `SET STATEMENT … FOR <statement>` | the statement after `FOR` is judged by its own rules (`WHERE`, denylist, …); without one, blocked |
 | `SET GLOBAL general_log := 1` (space before `:=`) | blocked |
@@ -354,8 +429,9 @@ against live servers.
 | `WITH x AS (DELETE …)` without `WHERE` | blocked |
 | `WITH … DELETE FROM t` without `WHERE` | blocked |
 | `SELECT 1 DENY …` | read (`DENY` is not a MySQL statement; the `;`-separated and standalone forms are blocked) |
-| Read-only transaction on the database side | **not covered** (planned for v0.3.0) |
-| Statement timeout on the database side | **not covered** (planned for v0.3.0) |
+| Read-only session on the database side | covered by the executor: `SET SESSION TRANSACTION READ ONLY`, set for the whole session so a statement that commits implicitly (`TRUNCATE`, `ALTER`) cannot leave read-only mode |
+| Statement and lock timeout on the database side | reads: `MAX_EXECUTION_TIME` (MySQL, SELECT only) or `max_statement_time` (MariaDB), `innodb_lock_wait_timeout`. A MySQL write is **not** cut by the database; the job ends at the execution timeout |
+| TLS | new connections require TLS; the server certificate is checked only if you tick "Verify the server certificate" |
 
 ### SQL Server
 
@@ -385,10 +461,14 @@ against live servers.
 | `SELECT 1 DROP DATABASE x` | blocked |
 | `DENY` | blocked |
 | `SHUTDOWN` | blocked |
-| `THROW`, `REVERT`, `CHECKPOINT`, `RECONFIGURE`, `KILL` | classified as write |
-| `EXECUTE AS USER = 'x'` | **not covered** |
-| Read-only transaction on the database side | **not covered** (planned for v0.3.0) |
-| Statement timeout on the database side | **not covered** (planned for v0.3.0) |
+| `THROW`, `CHECKPOINT`, `RECONFIGURE`, `KILL` | classified as write |
+| `EXECUTE AS …`, `EXEC AS …`, `SETUSER`, `REVERT`, `EXEC('SETUSER …')`, `sp_executesql N'EXECUTE AS …'` | blocked |
+| `WITH EXECUTE AS OWNER\|CALLER\|SELF\|'user'` in a definition | blocked |
+| A column named `execute_as`, or `EXECUTE AS` inside a string literal | read |
+| Read-only session on the database side | **not covered**: SQL Server has no engine-level read-only session. Give the connection a separate read credential with `SELECT` privileges only |
+| Statement and lock timeout on the database side | covered: PDO query timeout, `SET LOCK_TIMEOUT` |
+| TLS | new connections use `Encrypt=true` and `TrustServerCertificate=false`; enforcement rests on the ODBC driver |
+| `KILL` through **Stop query** | needs `VIEW SERVER STATE` and `ALTER ANY CONNECTION` on the connection's login; Stop ends the session |
 
 ### SQLite
 
@@ -404,7 +484,7 @@ against live servers.
 | `EXPLAIN VACUUM INTO '/tmp/x'` | blocked |
 | Files outside `QUERYPROXY_SQLITE_ALLOWED_DIR` | setting filled: rejected. Setting empty: any path outside the application directory is allowed and the connection form shows a warning |
 | Files inside the application directory (QueryProxy's default SQLite database lives there) | always rejected, whatever the setting |
-| Read-only transaction and statement timeout | **not covered** (planned for v0.3.0) |
+| Read-only session and timeout on the database side | `PRAGMA query_only` for reads and a busy timeout; there is no statement timeout |
 
 ### All dialects
 
@@ -417,6 +497,31 @@ against live servers.
 | `EXECUTE IMMEDIATE '<DML with WHERE>'` | classified as write |
 | `EXECUTE IMMEDIATE <variable, expression or concatenation>` | blocked |
 | A statement that begins with an unknown keyword | classified as write |
+
+## Known limits
+
+The guard does not cover everything. These cases are known and left as they
+are. The guard is no substitute for approval or for database privileges.
+
+- **PostgreSQL catalog names.** Only `pg_catalog`, `pg_toast` and an
+  unqualified `pg_…` name are judged as catalog tables. A table in `pg_temp`
+  or in another schema (`public.pg_x`) is treated as a user table.
+- **SQLite and SQL Server.** Writes to their catalog tables (`sqlite_master`,
+  `sys.…`) are not covered by the catalog rule.
+- **Catalog DDL.** The catalog rule judges `INSERT`, `UPDATE`, `DELETE`,
+  `MERGE` and `REPLACE`. `TRUNCATE`, `DROP` and `ALTER` on a catalog table are
+  outside it.
+- **MySQL and MariaDB stored code.** The `SET` statements inside the body of
+  a `CREATE PROCEDURE`, `CREATE TRIGGER` or `CREATE EVENT … DO` are not
+  inspected.
+- **MySQL and MariaDB `SET PASSWORD` lists.** None of the `SET` rules above
+  (guarded variables, `sql_mode`, the read-only switch) is applied to the
+  further assignments in a `SET PASSWORD` statement. The statement is
+  not checked as a `SET`.
+
+Because of these limits, the guard is not a security boundary on its own.
+Give the database user QueryProxy connects with only the privileges it needs
+(least privilege).
 
 ## Dialects and the conservative fallback
 
