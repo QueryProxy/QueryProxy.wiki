@@ -37,13 +37,13 @@ already migrated, or the other way round, can fail in ways nobody has tested.
 
 Release images are signed with cosign (keyless) and carry an SBOM and a SLSA
 provenance attestation. Use cosign v3 or later: older versions do not find the
-signatures. Replace `0.3.0` with the version you are checking.
+signatures. Replace `0.3.1` with the version you are checking.
 
 ```sh
 cosign verify \
   --certificate-identity-regexp '^https://github\.com/QueryProxy/QueryProxy/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  ghcr.io/queryproxy/queryproxy:0.3.0
+  ghcr.io/queryproxy/queryproxy:0.3.1
 ```
 
 An image whose signature does not verify must not be deployed. The
@@ -51,6 +51,10 @@ An image whose signature does not verify must not be deployed. The
 also shows how to read the SBOM and the provenance.
 
 ## Moving to v0.3.0
+
+No image was published for 0.3.0 (the release scan stopped it on a vulnerable
+base image package); install 0.3.1, which carries the same changes. The steps
+below apply to the move from 0.2.x to 0.3.1.
 
 v0.3.0 runs ten new migrations (they are listed under
 [Migration notes](#migration-notes)). The changes below alter behaviour you may
