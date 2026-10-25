@@ -54,7 +54,11 @@ also shows how to read the SBOM and the provenance.
 
 v0.3.0 runs ten new migrations (they are listed under
 [Migration notes](#migration-notes)). The changes below alter behaviour you may
-depend on; the first four are breaking.
+depend on; the first four are breaking, and two more breaking changes need
+action before you upgrade: the [trigger privileges](#audit-chain-privileges-and-what-becomes-immutable)
+the audit migration needs (without them the migration fails and the container
+does not start) and the
+[MySQL and MariaDB time zone](#time-zone-of-mysql-and-mariadb-connections).
 
 ### Chat messages show a redacted SQL preview
 
@@ -152,8 +156,9 @@ Legacy connector URLs (`*.webhook.office.com`, and `outlook.office.com` if you
 add that host to `QUERYPROXY_CHAT_WEBHOOK_ALLOWED_HOSTS`) still receive a
 MessageCard, but Microsoft's
 [retirement notice](https://devblogs.microsoft.com/microsoft365dev/retirement-of-office-365-connectors-within-microsoft-teams/)
-(April 14, 2026 update) says Office 365 Connectors no longer function once the
-rollout, May 18 to May 22, 2026, completes. Move to a Workflows URL.
+(April 14, 2026 update) says the rollout ran May 18 to May 22, 2026, after
+which Office 365 Connectors no longer function, so a legacy URL may already
+have stopped working. Move to a Workflows URL.
 
 ### Reads run in a read-only session
 
