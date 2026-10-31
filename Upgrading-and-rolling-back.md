@@ -101,10 +101,11 @@ these notes first:
 
 ### Moving the application database off SQLite
 
-If you started on the default SQLite file and now want PostgreSQL or MySQL, use
+If you started on the default SQLite file and now want PostgreSQL, MySQL, MariaDB or SQL Server, use
 `php artisan queryproxy:migrate-appdb --to=<dsn>` while QueryProxy is stopped. It
 copies every table, compares row counts and runs `audit:verify` on the target.
-Try it with `--dry-run` first. The steps and the limits are under
+Try it with `--dry-run` first. For SQL Server, use the `mssql` image. The steps and
+the limits are under
 [Application database](Configuration#application-database).
 
 ### SQL Server targets: the `mssql` image

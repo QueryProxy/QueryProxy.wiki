@@ -269,11 +269,11 @@ after changing them; the Docker image re-caches on every start.
 ## Application database
 
 QueryProxy's own data (users, teams, requests, audit log) lives in SQLite by
-default — zero configuration. For MySQL or PostgreSQL, set the standard Laravel
-variables:
+default — zero configuration. For MySQL, MariaDB, PostgreSQL or SQL Server, set
+the standard Laravel variables:
 
 ```dotenv
-DB_CONNECTION=pgsql        # or mysql
+DB_CONNECTION=pgsql        # or mysql, mariadb, sqlsrv
 DB_HOST=db
 DB_PORT=5432
 DB_DATABASE=queryproxy
@@ -284,7 +284,7 @@ DB_PASSWORD=change-me
 This is the *application* database — the databases you proxy are configured in
 the UI under **Connections**, per team, with encrypted credentials.
 
-**Moving from SQLite to PostgreSQL or MySQL.** Stop QueryProxy, then run
+**Moving from SQLite to another database.** Stop QueryProxy, then run
 `php artisan queryproxy:migrate-appdb --to=<dsn>`, for example
 `--to=pgsql://user:password@host:5432/queryproxy` (URL-encode special characters
 in the password). It runs the migrations on the target, copies every table in
@@ -297,10 +297,41 @@ one transaction, so a failure leaves a migrated, empty target you can retry. The
 `cache` tables are not copied, and the target password is never printed. Afterwards
 switch `DB_CONNECTION` and the other `DB_*` settings and start QueryProxy again.
 
+**SQL Server as the application database.** Use the `mssql` image variant: the
+default image has no `pdo_sqlsrv` (see [SQL Server targets](#sql-server-targets)).
+Move an installation there with
+`php artisan queryproxy:migrate-appdb --to="sqlsrv://user:password@host:1433/queryproxy?trust_server_certificate=true"`.
+Options in the query string, such as `trust_server_certificate` and `encrypt`, go
+to the connection of that command only. The application has no separate `DB_*`
+variable for them, so after the move give it the same DSN, with the same options,
+in `DB_URL`; otherwise a server with a self-signed certificate is reachable for
+`migrate-appdb` but not for the running application. `DB_URL` carries the
+password, so URL-encode special characters in it and keep it as secret as
+`DB_PASSWORD`.
+SQL Server refuses foreign keys that give a table more than one cascade path, and
+the schema has several. So on SQL Server only, eight foreign keys are created with
+`ON DELETE NO ACTION`: `query_requests.team_id`, `masking_rules.team_id`,
+`connection_grant_requests.team_id`, `connections.created_by`,
+`connection_user.granted_by`, `connection_grant_requests.decided_by`, and the two
+`query_requests` keys to users (`user_id` and `reviewed_by`), which are `RESTRICT`
+on every driver, so that request history is never deleted with a user (ADR-018). QueryProxy does what the database
+would have done on a delete: deleting a team removes its requests, masking rules
+and grant requests first, and hard-deleting a user who has no requests sets the
+keys that referenced them to `NULL`.
+
+What differs is **raw SQL** that deletes a team or a user. On SQL Server it is
+refused only while rows still point at the team or user through one of those eight
+keys: for a team, requests, masking rules or grant requests; for a user,
+connections it created, grants it gave, grant requests it decided, or requests it
+filed or reviewed. For the six keys that cascade or set `NULL` on the other drivers, the
+delete is refused on SQL Server instead. The two request keys to users are
+refused on every driver. Nothing changes on PostgreSQL, MySQL, MariaDB or SQLite:
+no new migration, no change to an existing installation, the same delete results.
+
 **Tested versions.** Target databases: PostgreSQL 17, MySQL 8.4, MariaDB 11.4
 and 11.8, SQL Server 2022 and SQLite. Application database: SQLite, MySQL 8.4,
-MariaDB 11.4 and 11.8, and PostgreSQL 17. Other versions may work but are not
-tested.
+MariaDB 11.4 and 11.8, PostgreSQL 17, and SQL Server 2022 (the `mssql` image
+variant). Other versions may work but are not tested.
 
 ## Queue
 
