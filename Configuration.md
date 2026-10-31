@@ -17,12 +17,20 @@ set; this page explains the ones you'll actually change.
 | `QUERYPROXY_SEED_DEMO` | `false` | Docker only: seed the demo team on first boot (one random password, printed once in the logs; refused under `APP_ENV=production` unless `QUERYPROXY_SEED_DEMO_FORCE=true`) |
 | `QUERYPROXY_ADMIN_EMAIL` / `QUERYPROXY_ADMIN_PASSWORD` | — | Docker only: create the first system administrator on boot while the instance has no users (password at least 8 characters); a no-op once any user exists |
 | `QUERYPROXY_ADMIN_NAME` | `Admin` | Docker only: display name for that first administrator |
-| `QUERYPROXY_RUN_WORKER` | `true` | Docker only: run the queue worker inside the container; set `false` when the worker runs in its own container |
-| `QUERYPROXY_RUN_SCHEDULER` | `true` | Docker only: run the scheduler (`schedule:work`) inside the container |
+| `QUERYPROXY_RUN_WORKER` | `true` | Docker only: run the queue worker inside the container; set `false` when the worker runs in its own container. The Helm chart sets it per Deployment (see [Kubernetes](Kubernetes-and-Helm)) |
+| `QUERYPROXY_RUN_SCHEDULER` | `true` | Docker only: run the scheduler (`schedule:work`) inside the container; keep exactly one scheduler per installation |
 | `QUERYPROXY_WORKER_PROCESSES` | `1` | Docker only: number of queue worker processes |
 | `QUERYPROXY_WORKER_TIMEOUT` | execution timeout + 10 | Worker `--timeout`, derived by the Docker entrypoint from `QUERYPROXY_EXECUTION_TIMEOUT` (the same applies in a separate worker container). It cannot be overridden: the entrypoint recomputes it on every start and ignores a value you pass. Change the execution timeout instead. Outside Docker, set `--timeout` on `queue:work` yourself |
 | `QUERYPROXY_KEY_FILE` | `/var/www/html/storage/app/.app_key` | Docker only: where the generated `APP_KEY` is persisted when `APP_KEY` itself is not set. When the variable is unset and a key file already exists at the legacy path `/var/www/html/database/.app_key`, the entrypoint keeps using that file |
 | `QUERYPROXY_REQUIRE_2FA` | `none` | Enforce TOTP two-factor auth: `none`, `admins`, `dba` (admins plus anyone with a DBA role) or `all` |
+| `QUERYPROXY_LOCAL_LOGIN` | `all` | Scope of password login: `all`, `admins_only` (only system administrators use a password, for break-glass access) or `none` (password login and password reset are off, so SSO must work first). An unknown value is treated as `admins_only`. See [Single sign-on](#single-sign-on) |
+| `QUERYPROXY_OIDC_ISSUER` / `QUERYPROXY_OIDC_CLIENT_ID` | — | OpenID Connect single sign-on is on when both are set. See [Single sign-on](#single-sign-on) |
+| `QUERYPROXY_OIDC_CLIENT_SECRET` | — | Client secret; `QUERYPROXY_OIDC_CLIENT_SECRET_FILE` reads it from a file |
+| `QUERYPROXY_OIDC_SCOPES` | `openid email profile` | Scopes requested from the provider, separated by spaces; some providers need `groups` added |
+| `QUERYPROXY_OIDC_GROUP_CLAIM` | `groups` | Claim that lists the user's groups; a dotted path such as `realm_access.roles` is followed |
+| `QUERYPROXY_OIDC_ROLE_MAP` | — | `group:team:role` entries, comma-separated; `team` is a slug or name, `role` is `dba`, `developer` or `auditor`. Applied at every SSO sign-in |
+| `QUERYPROXY_API_TOKEN_MAX_DAYS` | `90` | Longest lifetime of an API personal access token, in days. See [REST API and tokens](REST-API) |
+| `QUERYPROXY_API_RATE_LIMIT` | `60` | API calls per minute for each token; failed authentications are limited per address to the same number |
 | `QUERYPROXY_CHAT_WEBHOOK_ALLOWED_HOSTS` | — | Extra allowed hosts for outbound chat webhooks, comma-separated, `*` wildcards allowed (SSRF guard; `hooks.slack.com`, `*.webhook.office.com`, `*.logic.azure.com` and `*.powerplatform.com` are allowed by default) |
 | `QUERYPROXY_CHAT_INCLUDE_SQL` | `literals_redacted` | SQL preview in chat notifications: `literals_redacted` (string and number literals replaced by `?`), `full` (as submitted) or `none`. The old booleans work: `true` is `full`, `false` is `none` |
 | `QUERYPROXY_PENDING_REMIND_AFTER` | `4` | Hours a request may stay `pending` before one reminder goes to the team's DBAs and admins, in the portal and in chat. `0` turns the reminder off; requests never expire either way |
@@ -162,6 +170,7 @@ application) read the value from that file:
 | `QUERYPROXY_ADMIN_PASSWORD` | `QUERYPROXY_ADMIN_PASSWORD_FILE` |
 | `QUERYPROXY_METRICS_TOKEN` | `QUERYPROXY_METRICS_TOKEN_FILE` |
 | `QUERYPROXY_SIEM_WEBHOOK_SECRET` | `QUERYPROXY_SIEM_WEBHOOK_SECRET_FILE` |
+| `QUERYPROXY_OIDC_CLIENT_SECRET` | `QUERYPROXY_OIDC_CLIENT_SECRET_FILE` |
 
 ```yaml
 services:
@@ -191,6 +200,15 @@ mounted.
 `php artisan queryproxy:doctor` reports which secrets are read from files
 (`secret_files`) and fails when one cannot be read. See
 [Troubleshooting](Troubleshooting).
+
+## Single sign-on
+
+Single sign-on through OpenID Connect is configured with the `QUERYPROXY_OIDC_*`
+variables in the table above. Register `{APP_URL}/auth/oidc/callback` as the
+redirect URI at the provider. The provider examples, the role map and the rules
+for creating and linking accounts are on [Single sign-on](SSO-and-OIDC).
+The client secret can come from a file (`QUERYPROXY_OIDC_CLIENT_SECRET_FILE`),
+like the other secrets in [Secrets from files](#secrets-from-files).
 
 ## Application key and HTTPS
 
@@ -266,6 +284,19 @@ DB_PASSWORD=change-me
 This is the *application* database — the databases you proxy are configured in
 the UI under **Connections**, per team, with encrypted credentials.
 
+**Moving from SQLite to PostgreSQL or MySQL.** Stop QueryProxy, then run
+`php artisan queryproxy:migrate-appdb --to=<dsn>`, for example
+`--to=pgsql://user:password@host:5432/queryproxy` (URL-encode special characters
+in the password). It runs the migrations on the target, copies every table in
+foreign key order, compares the row count of every table and runs `audit:verify`
+on the target. The audit triggers stay in place and the audit hashes and the
+chain head are copied unchanged. The target must be empty (a database that was
+only migrated is fine). `--dry-run` checks everything and writes nothing; without
+`--force` the command asks you to confirm that QueryProxy is stopped. The copy is
+one transaction, so a failure leaves a migrated, empty target you can retry. The
+`cache` tables are not copied, and the target password is never printed. Afterwards
+switch `DB_CONNECTION` and the other `DB_*` settings and start QueryProxy again.
+
 **Tested versions.** Target databases: PostgreSQL 17, MySQL 8.4, MariaDB 11.4
 and 11.8, SQL Server 2022 and SQLite. Application database: SQLite, MySQL 8.4,
 MariaDB 11.4 and 11.8, and PostgreSQL 17. Other versions may work but are not
@@ -326,12 +357,19 @@ instead.
 
 ## SQL Server targets
 
-The default Docker image ships `pdo_pgsql`, `pdo_mysql` and `pdo_sqlite`. To
-proxy Microsoft SQL Server databases, extend the Dockerfile with Microsoft's
-ODBC driver and the `sqlsrv` / `pdo_sqlsrv` PECL extensions, then build and run
-your own image in place of `queryproxy/queryproxy`. The extensions have to be
-present in the PHP build that runs both the web process and the queue worker,
-because approved queries execute on the worker.
+The default Docker image ships `pdo_pgsql`, `pdo_mysql` and `pdo_sqlite`. For
+Microsoft SQL Server targets use the **`mssql` image variant**:
+`queryproxy/queryproxy:<version>-mssql`, or `queryproxy/queryproxy:mssql` for the
+latest stable release. It adds Microsoft's ODBC Driver 18 and the `pdo_sqlsrv`
+extension, is built for `linux/amd64` and `linux/arm64`, and is scanned, signed
+and attested like the default image. `:mssql` moves only with stable releases and
+never takes `latest`. Microsoft's driver is under Microsoft's own licence
+(<https://aka.ms/odbc18eula>); using the variant means accepting it.
+
+To build the variant yourself, pass `--build-arg INSTALL_SQLSRV=1` to the
+repository's Dockerfile. The extensions have to be present in the PHP build that
+runs both the web process and the queue worker, because approved queries execute
+on the worker: run the same variant for every role.
 
 ### Privileges for Stop query
 

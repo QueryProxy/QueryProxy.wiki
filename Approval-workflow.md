@@ -14,7 +14,7 @@ Admin is global; DBA, Developer and Auditor are **per team**. A user can belong
 to several teams with different roles. Connections, requests, masking rules and
 audit logs never cross team boundaries.
 
-The audit log is reserved to the Auditor and the Admin; a DBA has no access to it.
+The audit log is reserved for the Auditor and the Admin; a DBA has no access to it.
 
 ### Suspending and deleting users
 
@@ -37,6 +37,52 @@ messages either.
 
 A developer sees a connection only after a DBA **grants** it to them
 (Connections → Grants). Ungranted connections are invisible in Query Studio.
+
+### Time-bound grants and access requests
+
+A grant can last for a period instead of until someone removes it. When a DBA
+grants a connection (Connections → Grants) they set:
+
+- the **access level**: `write` (the default) or `read`. With a `read` grant, a developer
+  cannot file a request that the SQL guard classifies as a write or DDL; Query Studio
+  answers 403.
+- the **period**: permanent (the default) or a time span. Access ends at the
+  moment it runs out.
+- an optional **reason**.
+
+The panel shows each developer's level and the time left, and lets the DBA
+replace or revoke a grant. Existing grants stay permanent with full access. A
+scheduled job, `connections:expire-grants`, runs every minute, removes expired
+rows and records `grant.expired` in the audit log; the record can therefore be
+written a little after access actually ended. Requests that were already
+`pending` or `approved` when a grant ends are not cancelled, and a grant only
+gives the right to submit: every request still needs its own approval.
+
+**Asking for access.** On the dashboard a developer can ask for access to a
+connection of their team: pick the level, a period (1 hour, 4 hours, 1 day,
+7 days, or a custom amount up to 30 days) and give a reason, which is required.
+The request appears on a DBA's **Approvals** page, on the **Access requests** tab,
+and the DBA approves it or rejects it with a reason. The grant starts when it is
+approved. A developer who holds a timed grant sees its level and the time left and
+can ask to extend it.
+
+Rules that keep an approval from widening access by accident:
+
+- Nobody decides their own request, not even a requester who became a DBA while it
+  was open.
+- A request must match the grant already in force. A request for a different level
+  from the grant in force, or for any level while a permanent grant of that level
+  exists, is refused when it is filed and when it is approved. To change an
+  existing grant, a DBA edits it on the Connections page.
+- An approval at the same level only **extends** a timed grant. It never shortens
+  it and never turns it into a permanent one.
+
+DBAs are notified in the app and in the team's Slack or Teams channel (without the
+free-text reason); the requester is told the decision and the grant that is in
+force. The audit events are `grant.requested`, `grant.approved`, `grant.rejected`
+and `grant.expired`. Removing a grant by hand still records
+`connection.grant_revoked`, and `connection.grant_added` now carries the access
+level, the expiry and the reason.
 
 ## The request lifecycle
 
@@ -74,6 +120,8 @@ pending ──▶ approved ──▶ queued ──▶ running ──▶ complete
   24 hours, so a decision taken in chat can only answer a message QueryProxy
   actually posted, and only once. The resolved approver must also be a
   **member of the integration's team**.
+  The [REST API](REST-API) follows the same rules, except that it cannot take an
+  override at all: it answers `403` with a link to the web form.
 - **Execute.** Approved requests are queued and picked up by the worker. Reads
   stream through a database cursor into a result file, with
   [masking](Data-masking) applied to every row before it is written.
@@ -101,6 +149,17 @@ finishes; DBAs are notified of new submissions. Notifications appear in the
 portal's bell menu. New submissions and decisions are also announced in your chat
 channel when it is configured; the execution-finished notification goes to the
 requester in the portal only, not to Slack or Teams.
+
+**E-mail.** On the Profile page each user chooses which events also arrive by
+e-mail: a request waiting for review, a decision on their request, a finished,
+failed or stopped request, the pending-request reminder, an access request waiting
+for a DBA, and the decision on an access request. Everything is off by default. An
+e-mail never carries query results, a reviewer's reason, a decision note or an
+error message, and the SQL in it has its values hidden. Links open the request in
+QueryProxy and need a signed-in session; nothing is approved from an e-mail. The
+mail goes out from the queue, so the worker must run; a mail failure never blocks
+a request. With `MAIL_MAILER=log` nothing is delivered, and the Profile page says
+so.
 
 ## The audit trail
 

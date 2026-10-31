@@ -1,7 +1,7 @@
 QueryProxy is at `0.y.z`: breaking changes can land in any minor release and are
 listed in the [changelog](https://github.com/QueryProxy/QueryProxy/blob/main/CHANGELOG.md).
-This page covers the routine, the notes that apply when you move to v0.3.0, and
-how to go back.
+This page covers the routine, the notes that apply when you move to v0.4.0 and
+v0.3.0, and how to go back.
 
 ## The routine
 
@@ -49,6 +49,86 @@ cosign verify \
 An image whose signature does not verify must not be deployed. The
 [security policy](https://github.com/QueryProxy/QueryProxy/blob/main/SECURITY.md)
 also shows how to read the SBOM and the provenance.
+
+## Moving to v0.4.0
+
+v0.4.0 adds single sign-on, a REST API, time-bound grants, e-mail notifications, a
+Helm chart and a SQL Server image variant. Every new feature is off or empty until
+you use it, and existing grants stay permanent. Three changes can still affect an
+existing setup and are listed as **Breaking** in the changelog:
+
+- **`users.password` can be empty.** SSO-only accounts have no local password, and
+  `users` gains `auth_provider`, `external_issuer` and `external_id`. A script or
+  integration that reads the `users` table directly must expect an empty password.
+- **`connection_user` has new columns:** `expires_at`, `granted_by`, `reason` and
+  `access_level`. Existing rows stay permanent and `write`. A script that inserts
+  grant rows without them gets the same defaults, and a row whose `expires_at` has
+  passed no longer gives access.
+- **`QUERYPROXY_LOCAL_LOGIN` is new.** The default `all` changes nothing, but an
+  unknown value (a typo, for example) is treated as `admins_only`, which limits
+  password login to system administrators.
+
+The CI workflow upgrades a data volume from the 0.3.3 image to the new image and
+checks that the data, the audit chain (`audit:verify`), `/up` and the login page
+survive. 0.3.3 is the tested starting point; follow the routine above and read
+these notes first:
+
+- **Five new migrations** run on start (listed under
+  [Migration notes](#migration-notes)).
+- **Keep the scheduler running.** It now removes expired connection grants every
+  minute (`connections:expire-grants`). An expired grant is ignored at once even
+  without it, but the rows stay and `grant.expired` is not recorded.
+- **Existing grants stay permanent with full access.** Nothing is limited until a
+  DBA sets a period or the `read` level on a grant.
+- **SSO accounts change the `users` table.** `users.password` may now be empty,
+  and users get an `auth_provider`, an `external_issuer` and an `external_id`.
+  Accounts that sign in through SSO have no local password, so a password cannot
+  be set for them through the reset link. Changing `QUERYPROXY_OIDC_ISSUER` later
+  does not carry existing SSO accounts over: they are tied to the old issuer and
+  are refused rather than taken over by e-mail.
+- **SSO users are outside `QUERYPROXY_REQUIRE_2FA`.** Their second factor is the
+  provider's, so enforce MFA there. A local account that was linked to the
+  provider and still signs in with its password stays covered. See
+  [Single sign-on](SSO-and-OIDC).
+- **An API token needs an enrolled user when 2FA is required.** A user the
+  `QUERYPROXY_REQUIRE_2FA` policy covers, who has not enrolled, cannot use a token
+  until they do. See [REST API and tokens](REST-API).
+- **E-mail notifications are off for every user** until each one turns them on in
+  Profile.
+- **`latest` no longer moves on a pre-release.** A tag such as `v0.4.0-rc.1`
+  publishes only its version tag; `latest` stays on the most recent stable
+  release.
+
+### Moving the application database off SQLite
+
+If you started on the default SQLite file and now want PostgreSQL or MySQL, use
+`php artisan queryproxy:migrate-appdb --to=<dsn>` while QueryProxy is stopped. It
+copies every table, compares row counts and runs `audit:verify` on the target.
+Try it with `--dry-run` first. The steps and the limits are under
+[Application database](Configuration#application-database).
+
+### SQL Server targets: the `mssql` image
+
+SQL Server targets no longer need a custom Dockerfile. Run
+`queryproxy/queryproxy:0.4.0-mssql` (or `:mssql` for the latest stable release)
+instead of the default image; it adds Microsoft's ODBC Driver 18 and `pdo_sqlsrv`.
+Run the same variant for every container of one installation. See
+[Configuration](Configuration#sql-server-targets).
+
+### Kubernetes
+
+The Helm chart is new in 0.4.0; there is nothing to migrate from. Its migration
+Job runs `php artisan migrate --force` before the pods of a new version start; see
+[Kubernetes, Helm and high availability](Kubernetes-and-Helm).
+
+### Rolling back from v0.4.0
+
+Use the backup, as below. Two of the new migrations also refuse to roll back on
+their own when that would lose data: the SSO migration while accounts without a
+local password (SSO-only accounts) exist, and the grants migration while a timed
+or `read` grant exists (remove those first). The SSO migration does **not** stop
+for local accounts that were linked to the provider: rolling it back drops the
+columns and the links with them. Do not rely on `migrate:rollback`.
 
 ## Moving to v0.3.0
 
@@ -283,6 +363,11 @@ heartbeat that writes a timestamp to the cache (one write a minute on the
 
 | Migration | Adds | Rolling it back |
 | :-- | :-- | :-- |
+| `2026_10_26_000001_add_sso_columns_to_users_table` | `auth_provider`, `external_issuer`, `external_id`; `users.password` may be empty | Refused while accounts without a local password exist; the links of linked local accounts are dropped |
+| `2026_10_26_000010_add_expiry_to_connection_user_table` | `expires_at`, `granted_by`, `reason`, `access_level` on grants; existing grants stay permanent and `write` | Refused while a timed or `read` grant exists |
+| `2026_10_26_000011_create_connection_grant_requests_table` | Storage for access requests | Drops the table |
+| `2026_10_26_000020_add_notification_preferences_to_users_table` | `users.notification_preferences` (e-mail choices, all off) | Drops the column |
+| `2026_10_31_072351_create_personal_access_tokens_table` | Storage for API tokens | Drops the table, and with it every token |
 | `2026_10_19_100000_add_read_credentials_to_connections_table` | Optional read username and password per connection | Drops both columns |
 | `2026_10_20_000001_add_hash_chain_to_audit_logs_table` | Hash chain, lock table, unique indexes, triggers; chains existing records | Removes them |
 | `2026_10_20_000002_add_masking_key_to_teams_table` | A masking key per team, backfilled | Drops the keys for good; `hmac:` values stop matching |

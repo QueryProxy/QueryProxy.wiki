@@ -28,6 +28,9 @@ production data without ever holding production credentials.
 - [Upgrading and rolling back](Upgrading-and-rolling-back)
 - [Monitoring](Monitoring)
 - [Audit chain and SIEM export](Audit-chain-and-SIEM-export)
+- [Single sign-on with OpenID Connect](SSO-and-OIDC)
+- [REST API and personal access tokens](REST-API)
+- [Kubernetes, Helm and high availability](Kubernetes-and-Helm)
 
 ### Reference
 

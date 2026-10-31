@@ -14,7 +14,7 @@ network.
 - Require TLS on every network connection and verify the server certificate
   (`verify-ca` or `verify-full` on PostgreSQL, "Verify the server certificate"
   on MySQL and MariaDB, `TrustServerCertificate` off on SQL Server).
-  Connections created before v0.3.0 are not enforced until you edit them;
+  TLS is not enforced on connections created before v0.3.0 until you edit them;
   `queryproxy:doctor` lists them.
 
 The SQL guard is not a last line of defence. Reads run in a read-only session on
@@ -48,7 +48,31 @@ so build the defence with them as well.
 - **Keep demo seeding off** (`QUERYPROXY_SEED_DEMO=false`, the default) on any
   reachable instance.
 - **Require 2FA** for privileged roles with `QUERYPROXY_REQUIRE_2FA=admins`
-  (or `dba` / `all`). Users are funneled to enrollment on next login.
+  (or `dba` / `all`). Users are funnelled to enrolment on next login.
+- **If you use single sign-on, enforce MFA at the identity provider.** Users who
+  sign in through SSO are outside `QUERYPROXY_REQUIRE_2FA`; QueryProxy cannot see
+  which second factor the provider used. Connect only a provider that verifies
+  e-mail addresses (QueryProxy links and creates accounts only when the provider
+  asserts a verified address: `email_verified`, or `xms_edov` for Entra ID), and consider `QUERYPROXY_LOCAL_LOGIN=admins_only` so
+  that a password stays available to system administrators only, for break-glass
+  access. Signing out of QueryProxy does not sign the user out of the provider. See
+  [Single sign-on](SSO-and-OIDC).
+- **Treat API tokens as credentials.** Give each token only the scopes it needs,
+  and keep `approvals:write` for the few tokens that must decide requests: a leaked
+  reviewer token can approve other users' requests. Lower
+  `QUERYPROXY_API_TOKEN_MAX_DAYS` (default `90`) to the longest lifetime you accept,
+  and revoke tokens of people who change roles. A token cannot approve its owner's
+  own request or take an override. Token creation and revocation are audited. See
+  [REST API and tokens](REST-API).
+- **On Kubernetes, turn the NetworkPolicy on** (`networkPolicy.enabled`) and list
+  your ingress controller in `networkPolicy.ingressFrom`, so only it reaches port
+  7432 (your network plugin must enforce NetworkPolicy). List the egress you need with
+  `networkPolicy.egress.restrict=true`. Use your own Secret
+  (`secrets.existingSecret`) rather than the chart-managed one. See
+  [Kubernetes, Helm and high availability](Kubernetes-and-Helm).
+- **Prefer time-bound grants** for access that is not permanent: a DBA can grant a
+  connection for a period and at the `read` level. See
+  [Approval workflow](Approval-workflow#time-bound-grants-and-access-requests).
 - **Keep a copy of the audit log outside the database.** Turn on a SIEM sink
   (`QUERYPROXY_SIEM_SINKS`) so that someone with database access cannot rewrite
   history unseen. See [Audit chain and SIEM export](Audit-chain-and-SIEM-export).
@@ -74,6 +98,8 @@ No configuration is needed for these:
 - A tamper-evident audit log (hash chain and database triggers), with the SQL
   shown redacted to Auditors and in chat, and login/webhook rate limiting.
 - SSRF-guarded outbound webhooks.
+- API tokens that always expire, are stored as a hash and stop working when their
+  owner is suspended or deleted.
 - Masked-at-write, fail-closed result storage.
 
 ## Next steps
