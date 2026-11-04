@@ -39,6 +39,11 @@ It is `APP_URL` plus `/auth/oidc/callback`, and it must match exactly. Set
 `APP_URL` to the address users type, normally the HTTPS URL behind your reverse
 proxy.
 
+Also register a **post-logout redirect URI**, `APP_URL` plus `/login`, for example
+`https://queryproxy.example.com/login`. QueryProxy sends it when it ends the
+provider's session at sign-out (see [Signing out](#signing-out)). If it is not
+registered, the provider may show an error page instead of sending the user back.
+
 Then set the client on the QueryProxy side:
 
 ```dotenv
@@ -263,6 +268,23 @@ QUERYPROXY_OIDC_CLIENT_SECRET=...
 
 Reference: [OpenID Connect | Google Identity](https://developers.google.com/identity/openid-connect/openid-connect).
 
+## Signing out
+
+When a user who signed in through SSO signs out of QueryProxy, QueryProxy also
+ends the session at the identity provider (RP-initiated logout), so the user is
+signed out there too. It redirects the browser
+to the provider's `end_session_endpoint` with the user's ID token as
+`id_token_hint`, the `client_id` and the post-logout redirect URI
+`{APP_URL}/login`.
+
+- The provider must publish an `end_session_endpoint` in its discovery document.
+  Without one, or when the discovery document cannot be read, sign-out ends only
+  the QueryProxy session and returns to the login page.
+- A session opened with a password, and a local user, never go to the provider.
+- The ID token is kept in the server-side session for this purpose only. It is not
+  written to the log or the audit log.
+- Sign-out is a POST with a CSRF token, as before.
+
 ## Password login next to SSO
 
 `QUERYPROXY_LOCAL_LOGIN` limits who may still use a password:
@@ -277,23 +299,31 @@ An unknown value is treated as `admins_only`. Make sure SSO works, with an
 administrator account that can use it, before you set `none`: to get back in you
 would have to change the variable and restart.
 
-Accounts that exist only through SSO have no local password. A password cannot be
-set for them through the reset link.
+Accounts that exist only through SSO have no local password. A user linked to the
+provider gets no password through the reset link, and the administrator's **Reset
+password** action refuses them, whatever `QUERYPROXY_LOCAL_LOGIN` says. The
+password form on the profile page is hidden for users without a local password.
+Accounts created by [SCIM](SCIM-provisioning) count as SSO accounts.
 `QUERYPROXY_REQUIRE_2FA` still applies to a local account that was linked to the
 provider and signs in with its password.
 
+A user who is linked to the provider **and** already had a local password can
+still sign in with it while `QUERYPROXY_LOCAL_LOGIN` is `all`, and can change it
+on the profile page. To make the provider the only way in for everyone, set
+`QUERYPROXY_LOCAL_LOGIN=admins_only` or `none`.
+
 ## Limits
 
-- **No sign-out at the provider.** Signing out of QueryProxy ends the QueryProxy
-  session only (RP-initiated logout is not implemented). The user stays signed in
-  at the provider until that session ends there.
-- **One provider** per installation. SAML is not supported, and neither is SCIM
-  provisioning, which would remove access between sign-ins.
+- **Sign-out at the provider needs an `end_session_endpoint`.** A provider that
+  does not publish one keeps the user signed in there; see [Signing out](#signing-out).
+- **One provider** per installation. SAML is not supported. Removing access
+  between sign-ins is what [SCIM provisioning](SCIM-provisioning) is for.
 - Creating a personal access token requires an SSO user without a password to have
   signed in within the last 15 minutes; see [REST API and tokens](REST-API).
 
 ## Next steps
 
+- [SCIM provisioning](SCIM-provisioning) to create and suspend users from the provider.
 - [Configuration](Configuration#single-sign-on) for the variables in context.
 - [Production hardening](Production-hardening) for the rest of the checklist.
 - [Approval workflow](Approval-workflow) for what each team role may do.

@@ -12,6 +12,10 @@ set; this page explains the ones you'll actually change.
 | `QUERYPROXY_LOCK_TIMEOUT` | `5` | Seconds a statement waits for a lock on the target database before the database gives up. Digits only, 1 to 3600. A larger value is clamped to `3600`; anything else (text, empty, `0`) falls back to `5` |
 | `QUERYPROXY_CONNECTION_SLOTS` | `2` | How many requests may run on one target connection at the same time. The rest stay `queued` and start when a slot frees up; `0` switches the limit off |
 | `QUERYPROXY_CONNECTION_SLOT_RETRY_DELAY` | `5` | Seconds before a request that found every slot busy tries again |
+| `QUERYPROXY_SCHEMA_TIMEOUT` | `5` | Statement timeout, in seconds, of the schema explorer's catalog read. See [Schema explorer](#schema-explorer) |
+| `QUERYPROXY_SCHEMA_CACHE_TTL` | `3600` | Seconds a connection's schema stays cached; `0` turns the cache off |
+| `QUERYPROXY_SCHEMA_REFRESH_LIMIT` | `3` | Manual schema refreshes a user may ask for per connection and minute |
+| `QUERYPROXY_SCHEMA_MAX_COLUMNS` | `20000` | Most columns one schema read returns; a larger schema is cut at a table boundary |
 | `QUERYPROXY_RESULT_DISK` | `local` | Laravel filesystem disk for result files (`s3` supported); a publicly visible disk is refused |
 | `QUERYPROXY_RESULT_TTL_DAYS` | `30` | Days before `results:prune` deletes stored results |
 | `QUERYPROXY_SEED_DEMO` | `false` | Docker only: seed the demo team on first boot (one random password, printed once in the logs; refused under `APP_ENV=production` unless `QUERYPROXY_SEED_DEMO_FORCE=true`) |
@@ -29,10 +33,18 @@ set; this page explains the ones you'll actually change.
 | `QUERYPROXY_OIDC_SCOPES` | `openid email profile` | Scopes requested from the provider, separated by spaces; some providers need `groups` added |
 | `QUERYPROXY_OIDC_GROUP_CLAIM` | `groups` | Claim that lists the user's groups; a dotted path such as `realm_access.roles` is followed |
 | `QUERYPROXY_OIDC_ROLE_MAP` | — | `group:team:role` entries, comma-separated; `team` is a slug or name, `role` is `dba`, `developer` or `auditor`. Applied at every SSO sign-in |
+| `QUERYPROXY_SCIM_ENABLED` | `false` | Serve SCIM 2.0 provisioning under `/scim/v2`; while off every SCIM path answers `404`. See [SCIM provisioning](SCIM-provisioning) |
+| `QUERYPROXY_SCIM_RATE_LIMIT` | `300` | SCIM requests per minute for each token; failed authentications are limited per address to the same number |
 | `QUERYPROXY_API_TOKEN_MAX_DAYS` | `90` | Longest lifetime of an API personal access token, in days. See [REST API and tokens](REST-API) |
 | `QUERYPROXY_API_RATE_LIMIT` | `60` | API calls per minute for each token; failed authentications are limited per address to the same number |
 | `QUERYPROXY_CHAT_WEBHOOK_ALLOWED_HOSTS` | — | Extra allowed hosts for outbound chat webhooks, comma-separated, `*` wildcards allowed (SSRF guard; `hooks.slack.com`, `*.webhook.office.com`, `*.logic.azure.com` and `*.powerplatform.com` are allowed by default) |
 | `QUERYPROXY_CHAT_INCLUDE_SQL` | `literals_redacted` | SQL preview in chat notifications: `literals_redacted` (string and number literals replaced by `?`), `full` (as submitted) or `none`. The old booleans work: `true` is `full`, `false` is `none` |
+| `QUERYPROXY_SLACK_CLIENT_ID` / `QUERYPROXY_SLACK_CLIENT_SECRET` | — | Client credentials of the Slack app, for the OAuth install. See [Slack integration](Slack-integration) |
+| `QUERYPROXY_SLACK_SIGNING_SECRET` | — | Signing secret of the Slack app; verifies every request Slack sends |
+| `QUERYPROXY_SLACK_RATE_LIMIT` | `300` | Slack requests per minute and workspace, counted after the signature is verified (before it, an address is limited to 120 per minute) |
+| `QUERYPROXY_SECRET_CACHE_TTL` | `300` | Seconds a resolved external secret stays in process memory; `0` turns the cache off. See [External secret references](External-secrets) |
+| `QUERYPROXY_SECRET_TIMEOUT` | `5` | Seconds a secret store may take to connect and to answer |
+| `QUERYPROXY_VAULT_*`, `QUERYPROXY_AWS_REGION`, `QUERYPROXY_AZURE_*` | — | Connection to HashiCorp Vault, AWS Secrets Manager and Azure Key Vault; every variable is listed on [External secret references](External-secrets#settings) |
 | `QUERYPROXY_PENDING_REMIND_AFTER` | `4` | Hours a request may stay `pending` before one reminder goes to the team's DBAs and admins, in the portal and in chat. `0` turns the reminder off; requests never expire either way |
 | `QUERYPROXY_METRICS_TOKEN` | — | Bearer token for `GET /metrics`, 24 or more random characters. `/metrics` answers `404` until this or the allowlist is set. See [Monitoring](Monitoring) |
 | `QUERYPROXY_METRICS_ALLOWED_IPS` | — | Comma-separated addresses or CIDR ranges that may scrape `/metrics` without a token (follows the `TRUSTED_PROXIES` rules) |
@@ -171,6 +183,9 @@ application) read the value from that file:
 | `QUERYPROXY_METRICS_TOKEN` | `QUERYPROXY_METRICS_TOKEN_FILE` |
 | `QUERYPROXY_SIEM_WEBHOOK_SECRET` | `QUERYPROXY_SIEM_WEBHOOK_SECRET_FILE` |
 | `QUERYPROXY_OIDC_CLIENT_SECRET` | `QUERYPROXY_OIDC_CLIENT_SECRET_FILE` |
+| `QUERYPROXY_VAULT_TOKEN` | `QUERYPROXY_VAULT_TOKEN_FILE` |
+| `QUERYPROXY_VAULT_SECRET_ID` | `QUERYPROXY_VAULT_SECRET_ID_FILE` |
+| `QUERYPROXY_AZURE_CLIENT_SECRET` | `QUERYPROXY_AZURE_CLIENT_SECRET_FILE` |
 
 ```yaml
 services:
@@ -194,8 +209,11 @@ mounted.
   resolved values, secrets included, in plain text to
   `bootstrap/cache/config.php`. A secret that came from a file therefore also
   lives in that cache file.
-- Slack and Teams signing secrets and webhook URLs are not environment
-  variables; they are stored encrypted in the application database.
+- The signing secrets and webhook URLs of the incoming-webhook mode of Slack and
+  Teams are not environment variables; they are stored encrypted in the
+  application database. The Slack app's own credentials
+  (`QUERYPROXY_SLACK_CLIENT_SECRET`, `QUERYPROXY_SLACK_SIGNING_SECRET`) are plain
+  environment variables and have no `_FILE` form.
 
 `php artisan queryproxy:doctor` reports which secrets are read from files
 (`secret_files`) and fails when one cannot be read. See
@@ -209,6 +227,31 @@ redirect URI at the provider. The provider examples, the role map and the rules
 for creating and linking accounts are on [Single sign-on](SSO-and-OIDC).
 The client secret can come from a file (`QUERYPROXY_OIDC_CLIENT_SECRET_FILE`),
 like the other secrets in [Secrets from files](#secrets-from-files).
+
+## Schema explorer
+
+The Query Studio's schema panel and name completion read the target database's
+catalog through fixed queries, in a read-only session, without an approval. Only
+users who may use the connection can read it, and the answer lists tables, views
+and columns, never data.
+
+- `QUERYPROXY_SCHEMA_TIMEOUT` is the statement timeout of that read, in seconds.
+  It is separate from the execution timeout of requests. A read also needs a free
+  connection slot (`QUERYPROXY_CONNECTION_SLOTS`); with every slot busy the panel
+  asks the user to try again shortly.
+- The result is cached per connection for `QUERYPROXY_SCHEMA_CACHE_TTL` seconds,
+  and editing the connection starts a fresh entry. A manual **Refresh** skips the
+  cache and is limited per user and connection to `QUERYPROXY_SCHEMA_REFRESH_LIMIT`
+  a minute. The cache holds names and types only; the lock on masked columns is
+  computed from the current masking rules on every answer.
+- `QUERYPROXY_SCHEMA_MAX_COLUMNS` caps one read. A larger schema is cut at a table
+  boundary with the default schema listed first, and the panel says it is
+  truncated.
+- On MySQL and MariaDB only the connection's own database is listed. The system
+  schemas (`information_schema`, `mysql`, `performance_schema`, `sys`) are never
+  listed.
+- Each read from the database is recorded as `schema.read` in the audit log, with
+  the object and column counts. A read served from the cache is not.
 
 ## Application key and HTTPS
 
@@ -331,7 +374,11 @@ no new migration, no change to an existing installation, the same delete results
 **Tested versions.** Target databases: PostgreSQL 17, MySQL 8.4, MariaDB 11.4
 and 11.8, SQL Server 2022 and SQLite. Application database: SQLite, MySQL 8.4,
 MariaDB 11.4 and 11.8, PostgreSQL 17, and SQL Server 2022 (the `mssql` image
-variant). Other versions may work but are not tested.
+variant). PostgreSQL-compatible target databases: CockroachDB v25.4 and
+YugabyteDB 2025.2, each with known differences listed on
+[PostgreSQL-compatible databases](Compatibility), which includes what the
+SQL guard does not cover on CockroachDB. Other versions may work but are not
+tested.
 
 ## Queue
 

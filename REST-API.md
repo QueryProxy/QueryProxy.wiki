@@ -7,6 +7,10 @@ The endpoint reference is the OpenAPI 3.1 description in the repository,
 [`docs/openapi.yaml`](https://github.com/QueryProxy/QueryProxy/blob/main/docs/openapi.yaml).
 This page explains how tokens work and walks through a complete flow.
 
+If you only need to file a request, wait for it and fetch the result from a
+terminal or a pipeline, the [`qp` command-line client](CLI) does the
+polling for you.
+
 ## Personal access tokens
 
 Every call carries a personal access token as a bearer token:
@@ -185,6 +189,7 @@ API submissions, approvals, rejections, cancellations and result reads carry
 
 ## Next steps
 
+- [The `qp` client](CLI) for a ready-made command-line client of this API.
 - [Approval workflow](Approval-workflow) for who may approve what.
 - [Single sign-on](SSO-and-OIDC) if your users sign in through a provider.
 - [Production hardening](Production-hardening) for token hygiene.

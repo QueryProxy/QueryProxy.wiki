@@ -5,8 +5,10 @@ that image as separate **web**, **worker** and **scheduler** Deployments that
 scale independently. This page is a summary; the chart's
 [README](https://github.com/QueryProxy/QueryProxy/blob/main/deploy/helm/queryproxy/README.md)
 has the full list of values and the details. The chart needs Kubernetes 1.27 or
-newer. Install it from the chart directory of a checkout at the release tag you
-want to run.
+newer. From 0.4.1 the chart is also published to a registry (see
+[Install from the OCI registry](#install-from-the-oci-registry)); otherwise
+install it from the chart directory of a checkout at the release tag you want to
+run.
 
 ## Two modes
 
@@ -27,6 +29,40 @@ web Deployment runs neither, the worker Deployment runs only the queue worker, a
 the scheduler Deployment runs only the scheduler. A crash loop or an expensive
 query in a worker no longer takes the UI with it. docker-compose is unchanged and
 still runs everything in one container.
+
+## Install from the OCI registry
+
+Every release tag publishes the chart to GitHub Container Registry as
+`oci://ghcr.io/queryproxy/charts/queryproxy`. The chart version is the release
+version without the `v`. Use these commands in place of the local path in the
+examples below:
+
+```bash
+helm upgrade --install queryproxy oci://ghcr.io/queryproxy/charts/queryproxy --version 0.4.1 \
+  --namespace queryproxy --create-namespace \
+  --set admin.email=admin@example.com --set secrets.adminPassword="$(openssl rand -hex 16)"
+
+# Or fetch it first, for example to read values-ha.yaml:
+helm pull oci://ghcr.io/queryproxy/charts/queryproxy --version 0.4.1 --untar
+```
+
+The release workflow signs the chart keylessly with
+[cosign](https://github.com/sigstore/cosign) (Sigstore, GitHub OIDC identity), the
+same way it signs the images, and checks the signature itself before it
+finishes. Verify it with cosign v3 or later before you install. The identity must
+be the release workflow of the QueryProxy repository at a version tag, issued by
+GitHub Actions:
+
+```bash
+cosign verify \
+  --certificate-identity-regexp '^https://github\.com/QueryProxy/QueryProxy/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/queryproxy/charts/queryproxy:0.4.1
+```
+
+Replace `0.4.1` with the version you install. A release is only published when
+the tag matches `version` and `appVersion` in the chart's `Chart.yaml`, so the
+chart you pull always belongs to the image of the same number.
 
 ## Try it on SQLite
 
@@ -113,6 +149,25 @@ Redis password, the metrics token and the S3 keys.
   `*_FILE` variables, so the values do not appear in the pod spec. With IRSA or
   Workload Identity you can leave the S3 keys out
   (`results.s3.useSecretCredentials=false`).
+
+Connection passwords do not have to live in QueryProxy at all. With
+[external secret references](External-secrets) a pod reads them from
+Vault, AWS Secrets Manager or Azure Key Vault when a connection opens: IRSA for
+AWS, workload identity for Azure and Vault's Kubernetes login need no stored
+credential. Pass the plain settings (`QUERYPROXY_VAULT_ADDR`,
+`QUERYPROXY_VAULT_AUTH`, `QUERYPROXY_VAULT_K8S_ROLE`, `QUERYPROXY_AWS_REGION`,
+`QUERYPROXY_AZURE_TENANT_ID` and the like) through `config.extraEnv`. Values in
+`config.extraEnv` land in a ConfigMap and in the pod spec as plain text, so never
+put `QUERYPROXY_VAULT_TOKEN`, `QUERYPROXY_VAULT_SECRET_ID` or
+`QUERYPROXY_AZURE_CLIENT_SECRET` there. Keep them in a Kubernetes Secret whose
+keys carry those names and reference it from `config.extraEnvFrom`:
+
+```yaml
+config:
+  extraEnvFrom:
+    - secretRef:
+        name: queryproxy-secret-store
+```
 
 For single sign-on, pass the `QUERYPROXY_OIDC_*` variables through
 `config.extraEnv`, and keep the client secret in a Secret that you reference from

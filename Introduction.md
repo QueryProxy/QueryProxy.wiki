@@ -50,11 +50,40 @@ Developer ──▶ Query Studio ──▶ SQL guards (AST) ──▶ pending re
   both verified with timestamped, replay-protected HMAC-SHA256 signatures and a
   single-use action token per request; the signing secret can only be set by a
   system administrator.
+- **Schema explorer in the Studio** — a side panel with the schemas, tables, views
+  and columns of the selected connection, and an editor that completes their names.
+  See [below](#the-schema-explorer).
+- **Enterprise sign-in** — [OpenID Connect single sign-on](SSO-and-OIDC) with
+  provider sign-out, and [SCIM provisioning](SCIM-provisioning) that creates and
+  suspends users and syncs groups.
+- **Secrets outside QueryProxy** — connection passwords can be
+  [references to Vault, AWS Secrets Manager or Azure Key Vault](External-secrets).
+- **Scripts and CI** — the [REST API](REST-API) and the
+  [`qp` command-line client](CLI).
 - **Dynamic data masking** — column-pattern and content-regex rules applied
   while results are written.
 - **Two-factor authentication** — optional TOTP with recovery codes, an
   instance-wide requirement you can enforce per role, and single-use codes.
 - **Tamper-evident audit log** — who asked, who approved, what ran, what it touched.
+
+## The schema explorer
+
+In Query Studio, **Schema** opens a panel beside the editor with the schemas,
+tables, views and columns of the selected connection, with their types. Search
+filters it, **Refresh** reads it again, and a click inserts a name into the
+editor, quoted when the database needs it. A column covered by a masking rule
+shows a lock. On narrow screens the panel opens as a drawer.
+
+The editor completes table and column names from the same schema, in the SQL
+dialect of the connection's driver (PostgreSQL, MySQL, MariaDB, SQL Server or
+SQLite). **Format** (Ctrl/Cmd+Shift+F) reformats the statement.
+
+The schema is read from the target database's catalog by fixed queries, in a
+read-only session, without an approval, so only people who may use the
+connection can see it. On MySQL and MariaDB the panel lists only the connection's
+own database. A very large schema is cut at `QUERYPROXY_SCHEMA_MAX_COLUMNS`
+columns and the panel says so. The result is cached; the settings are in
+[Configuration](Configuration#schema-explorer).
 
 ## Architecture at a glance
 
