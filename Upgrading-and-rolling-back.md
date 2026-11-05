@@ -1,6 +1,6 @@
 QueryProxy is at `0.y.z`: breaking changes can land in any minor release and are
 listed in the [changelog](https://github.com/QueryProxy/QueryProxy/blob/main/CHANGELOG.md).
-This page covers the routine, the notes that apply when you move to v0.4.0 and
+This page covers the routine, the notes that apply when you move to v0.4.2, v0.4.0 and
 v0.3.0, and how to go back.
 
 ## The routine
@@ -49,6 +49,60 @@ cosign verify \
 An image whose signature does not verify must not be deployed. The
 [security policy](https://github.com/QueryProxy/QueryProxy/blob/main/SECURITY.md)
 also shows how to read the SBOM and the provenance.
+
+## Moving to v0.4.2
+
+v0.4.2 adds two migrations (listed under [Migration notes](#migration-notes)) and
+one change that needs action on some installs: Slack identities are now bound to
+a workspace.
+
+### Slack identities are bound to a workspace
+
+A Slack member ID is only honoured in the Slack workspace it was linked in
+(`chat_identities.team_id`). The migration binds each existing identity to the
+workspace its own teams installed the Slack app in, provided that is exactly one.
+It cannot assign the rest: typically teams that use the incoming webhook only
+(the app is not installed there), users without a team, and users in teams of
+several workspaces. Those identities stay unbound and **match nothing**. Their **Approve** and **Reject** buttons and `/queryproxy` answer "not linked" until you bind them, and an approver without a workspace gets no direct message.
+
+If you use the Slack app and every user's teams point to one workspace, there is
+nothing to do. If you use the incoming webhook, bind the leftovers once after
+upgrading, with your workspace ID (`T0123ABC`; it is never guessed):
+
+- **In the web UI.** As a system administrator, open **Teams & Users → Manage users**, type the
+  workspace ID into the Slack workspace field above the table and press
+  **Bind N to T0123ABC** (N is the number of identities, `T0123ABC` the ID you typed). The page names how many identities have no workspace.
+- **On the command line:**
+
+  ```bash
+  docker exec -it queryproxy php artisan queryproxy:chat:bind-slack-workspace T0123ABC
+  ```
+
+  The command shows how many identities it will bind and asks for confirmation.
+  In a non-interactive environment such as a Kubernetes Job or CI it fails
+  unless you add `--force`:
+
+  ```bash
+  php artisan queryproxy:chat:bind-slack-workspace T0123ABC --force
+  ```
+
+Only identities that have no workspace are bound; each one is audited as
+`chat_identity.linked` with the source `workspace_bind`. If the Slack app is installed in some workspace and the ID is none of them, the command warns about a possible typo before it asks; with the incoming webhook only there is no such check, so check the ID yourself. An identity bound to the wrong workspace is
+corrected per user in **Teams & Users → Manage users**. See
+[Slack integration](Slack-integration#matching-slack-users-to-queryproxy-users).
+
+### Other changes you will notice
+
+- **Rejected Slack matching suggestions stay rejected.** The weekly scan no longer
+  proposes the same match again.
+- **Remove app revokes the bot token on Slack.** See
+  [Slack integration](Slack-integration#removing-the-app).
+
+### Rolling back from v0.4.2
+
+Use the backup. Rolling the two migrations back only drops the columns
+(`slack_identity_suggestions.dismissed_at`, `chat_identities.team_id`) and the
+workspace bindings with them.
 
 ## Moving to v0.4.0
 
@@ -364,6 +418,8 @@ heartbeat that writes a timestamp to the cache (one write a minute on the
 
 | Migration | Adds | Rolling it back |
 | :-- | :-- | :-- |
+| `2026_11_04_000001_add_dismissed_at_to_slack_identity_suggestions` | `dismissed_at` on Slack matching suggestions; a rejected one is kept | Drops the column |
+| `2026_11_04_000002_add_team_id_to_chat_identities` | `chat_identities.team_id` (the Slack workspace ID); binds existing identities where one workspace can be named | Drops the column and the bindings |
 | `2026_10_26_000001_add_sso_columns_to_users_table` | `auth_provider`, `external_issuer`, `external_id`; `users.password` may be empty | Refused while accounts without a local password exist; the links of linked local accounts are dropped |
 | `2026_10_26_000010_add_expiry_to_connection_user_table` | `expires_at`, `granted_by`, `reason`, `access_level` on grants; existing grants stay permanent and `write` | Refused while a timed or `read` grant exists |
 | `2026_10_26_000011_create_connection_grant_requests_table` | Storage for access requests | Drops the table |

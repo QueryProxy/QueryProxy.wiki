@@ -95,16 +95,29 @@ install, and once a week, QueryProxy looks up each user who has none by e-mail
 address and suggests a match. Suggestions appear under **Slack matching
 suggestions** on the Users page. A system administrator **approves** one, which
 links the member ID and is audited as `chat_identity.linked` with the source
-`slack_suggestion`, or **rejects** it, which deletes the suggestion (the weekly
-scan can propose it again). Nothing is linked automatically.
+`slack_suggestion`, or **rejects** it. A rejected match is kept, so the weekly
+scan does not propose the same Slack member for that user again. Nothing is
+linked automatically.
+
+A Slack member ID is bound to the Slack workspace it was linked in, and it is only
+honoured there. An identity that has no workspace is not matched at all: its
+**Approve** and **Reject** buttons and `/queryproxy` answer "not linked", and an approver without a workspace gets no direct message. Identities linked by a suggestion or typed in **Teams & Users → Manage users** get their workspace when they are linked. Identities from before this
+binding that could not be assigned on upgrade (typically teams that use the
+webhook only) are bound in one step: type the workspace ID (`T0123ABC`) on
+**Teams & Users → Manage users** and press **Bind N to T0123ABC**, or run
+`php artisan queryproxy:chat:bind-slack-workspace T0123ABC` (add `--force` in a
+non-interactive environment such as a Kubernetes Job). See
+[Upgrading and rolling back](Upgrading-and-rolling-back#slack-identities-are-bound-to-a-workspace).
 
 ### Removing the app
 
 **Remove app** on the ChatOps page (DBA or administrator) deletes the stored bot
-token and the workspace's suggestions and writes `slack.uninstalled` with the
-reason `removed_by_user` and the person. It does **not** tell Slack to revoke the
-token, so also remove the app from the workspace in Slack. If the team has a
-webhook configured, it keeps working.
+token, revokes it on Slack (`auth.revoke`) and deletes the workspace's open
+suggestions; the ones an admin rejected stay, so installing again does not bring
+them back. It writes `slack.uninstalled` with the reason `removed_by_user`, the
+person and whether the revoke succeeded. If the revoke fails, the failure is logged
+and audited, and the token is removed locally anyway. Also remove the app from the
+workspace in Slack. If the team has a webhook configured, it keeps working.
 
 QueryProxy also drops the install on its own when Slack sends `app_uninstalled`
 or `tokens_revoked`, or rejects the bot token (`slack.uninstalled`, reason
@@ -151,7 +164,11 @@ enters one; no current secret is asked for in that first entry.
 5. As a system administrator, open **Teams & Users → Manage users** and fill
    each reviewer's **Slack member ID** (e.g.
    `U0123ABC` — visible in a Slack profile under *Copy member ID*). This maps
-   Slack clicks to QueryProxy users.
+   Slack clicks to QueryProxy users. A member ID only works in the workspace it
+   was linked in, so also type the workspace ID (`T0123ABC`) in the field above the
+   table; it is never guessed. Identities without a workspace match nothing; bind
+   them in one step as described under
+   [Matching Slack users to QueryProxy users](#matching-slack-users-to-queryproxy-users).
 
 > [!WARNING]
 > **Breaking change — the signing secret is administrator-only.** From this
