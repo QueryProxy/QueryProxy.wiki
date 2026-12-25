@@ -38,12 +38,12 @@ version without the `v`. Use these commands in place of the local path in the
 examples below:
 
 ```bash
-helm upgrade --install queryproxy oci://ghcr.io/queryproxy/charts/queryproxy --version 0.4.2 \
+helm upgrade --install queryproxy oci://ghcr.io/queryproxy/charts/queryproxy --version 0.4.3 \
   --namespace queryproxy --create-namespace \
   --set admin.email=admin@example.com --set secrets.adminPassword="$(openssl rand -hex 16)"
 
 # Or fetch it first, for example to read values-ha.yaml:
-helm pull oci://ghcr.io/queryproxy/charts/queryproxy --version 0.4.2 --untar
+helm pull oci://ghcr.io/queryproxy/charts/queryproxy --version 0.4.3 --untar
 ```
 
 The release workflow signs the chart keylessly with
@@ -57,10 +57,10 @@ GitHub Actions:
 cosign verify \
   --certificate-identity-regexp '^https://github\.com/QueryProxy/QueryProxy/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  ghcr.io/queryproxy/charts/queryproxy:0.4.2
+  ghcr.io/queryproxy/charts/queryproxy:0.4.3
 ```
 
-Replace `0.4.2` with the version you install. A release is only published when
+Replace `0.4.3` with the version you install. A release is only published when
 the tag matches `version` and `appVersion` in the chart's `Chart.yaml`, so the
 chart you pull always belongs to the image of the same number.
 

@@ -1,7 +1,7 @@
 QueryProxy is at `0.y.z`: breaking changes can land in any minor release and are
 listed in the [changelog](https://github.com/QueryProxy/QueryProxy/blob/main/CHANGELOG.md).
-This page covers the routine, the notes that apply when you move to v0.4.2, v0.4.0 and
-v0.3.0, and how to go back.
+This page covers the routine, the notes that apply when you move to v0.4.3, v0.4.2,
+v0.4.0 and v0.3.0, and how to go back.
 
 ## The routine
 
@@ -37,18 +37,35 @@ already migrated, or the other way round, can fail in ways nobody has tested.
 
 Release images are signed with cosign (keyless) and carry an SBOM and a SLSA
 provenance attestation. Use cosign v3 or later: older versions do not find the
-signatures. Replace `0.3.1` with the version you are checking.
+signatures. Replace `0.4.3` with the version you are checking.
 
 ```sh
 cosign verify \
   --certificate-identity-regexp '^https://github\.com/QueryProxy/QueryProxy/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  ghcr.io/queryproxy/queryproxy:0.3.1
+  ghcr.io/queryproxy/queryproxy:0.4.3
 ```
 
 An image whose signature does not verify must not be deployed. The
 [security policy](https://github.com/QueryProxy/QueryProxy/blob/main/SECURITY.md)
 also shows how to read the SBOM and the provenance.
+
+## Moving to v0.4.3
+
+v0.4.3 is a security release: it updates the bundled dependencies, among them
+Laravel, Livewire, Symfony, Guzzle and Predis. It adds no features and no
+migrations. Upgrading is recommended for every installation; the advisories are
+listed in the [changelog](https://github.com/QueryProxy/QueryProxy/blob/main/CHANGELOG.md).
+
+- **Reload open pages.** Reload QueryProxy pages that were open during the
+  upgrade: the Livewire update changes the browser side too.
+- **Coming from a version before 0.4.2?** The notes for
+  [v0.4.2](#moving-to-v042) apply as well, including the Slack workspace binding.
+
+### Rolling back from v0.4.3
+
+v0.4.3 runs no migrations, so going back to 0.4.2 does not involve the database
+schema. It does bring the vulnerable dependencies back.
 
 ## Moving to v0.4.2
 
